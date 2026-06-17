@@ -1,0 +1,32 @@
+{
+  "_description": "Single repeated driver bugcheck (0xD1), no WHEA, recent driver change. Expect driver_indicator=high, hardware_indicator=low, whea_present=false.",
+  "system_env": { "pc_name": "PC-REDACTED" },
+  "bugchecks": {
+    "total": 10,
+    "by_code": [
+      { "code": "0x000000d1", "name": "DRIVER_IRQL_NOT_LESS_OR_EQUAL", "count": 10, "first": "2026-06-01T09:00:00+09:00", "last": "2026-06-16T18:00:00+09:00" }
+    ],
+    "events": []
+  },
+  "whea": {
+    "total": 0, "provider": null, "event_id": null, "level": null,
+    "by_day": [], "decoded_sample": [], "component_classification": "unknown",
+    "severity_summary": { "corrected": 0, "fatal": 0, "recoverable": 0, "info": 0, "other": 0 }
+  },
+  "timeline": { "boots": [], "crashes": [], "clean_shutdowns": [], "dirty_shutdowns": [], "boot_loop_detected": false },
+  "changes": {
+    "recent_hotfixes": [],
+    "recent_drivers": [
+      { "device": "Realtek NIC", "version": "10.1", "date": "2026-05-30T00:00:00+09:00" },
+      { "device": "Storage Controller", "version": "2.0", "date": "2026-05-29T00:00:00+09:00" }
+    ],
+    "os_install_date": "2026-01-01T00:00:00+09:00"
+  },
+  "integrity": { "codeintegrity_events_by_id": [] },
+  "collection_meta": { "os_supported": true, "is_admin": false, "time_window_days": 30, "skipped": [], "errors": [] },
+  "_raw_bugcheck_times": [
+    "2026-06-01T09:00:00+09:00",
+    "2026-06-16T18:00:00+09:00"
+  ],
+  "_raw_whea_times": []
+}

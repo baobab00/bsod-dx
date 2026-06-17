@@ -1,0 +1,133 @@
+# BSOD-DX 아키텍처
+
+이 문서는 `bsod-dx`의 설계 개요와 동작 원리를 설명합니다. 사용 방법은 [README.md](README.md)를 참고하세요.
+
+## 한눈에 보기
+
+`bsod-dx`는 Windows 크래시와 하드웨어 오류 증거를 모아 정규화하는 로컬 MCP 서버입니다. 서버 자체는 추론하지 않습니다. 안전하게 수집할 수 있는 증거를 모아 정해진 형식의 JSON으로 정리하고, 환각을 막기 위해 결정론적 신호를 코드로 계산합니다. 원인 분류와 리포트 작성은 호스트 LLM(Claude Desktop, Claude Code)이 `/bsod-triage` 흐름과 내장 playbook, lookup table을 근거로 수행합니다.
+
+설계의 핵심 원칙은 세 가지입니다.
+
+1. 무권한, 무네트워크, 읽기 전용으로만 동작한다.
+2. 의미 해석은 모델의 기억이 아니라 로컬 lookup table에 근거한다(deterministic-first).
+3. 보안 기능 비활성화를 권고하지 않는다.
+
+## 구성 요소
+
+```
+사용자
+  │  /bsod-triage
+  ▼
+Claude Desktop / Claude Code   (호스트 LLM = 분석 주체)
+  │  MCP (stdio)
+  ▼
+bsod-dx MCP 서버 (Node, TypeScript)
+  │  자식 프로세스
+  ▼
+PowerShell 수집기 (.ps1)
+  │
+  ▼
+System / Application 이벤트 로그, WMI/CIM, 레지스트리, Minidump
+```
+
+- 호스트 LLM: 도구를 호출하고 증거를 받아 리포트를 작성하는 분석 주체입니다. 서버에는 LLM이 없습니다.
+- MCP 서버(Node): 도구, 리소스, 프롬프트를 등록하고 stdio로 통신합니다. PowerShell 수집기를 자식 프로세스로 실행하고 그 JSON 출력을 정규화합니다.
+- PowerShell 수집기: 이벤트 로그와 WMI, 레지스트리, 미니덤프를 읽어 JSON으로 내보냅니다. 모든 출력은 UTF-8이며 `ConvertTo-Json -Compress`로 stdout에만 씁니다.
+
+## 도구, 리소스, 프롬프트
+
+도구(tools)
+
+| 도구 | 역할 |
+|---|---|
+| `collect_crash_evidence` | 정규화 요약 수집(환경, bugcheck 분포, WHEA 요약+`component_distribution`, 요약 타임라인, 변경점, 무결성, `memory_diagnostics`, `storage`, 결정론적 신호) |
+| `decode_whea` | WHEA CPER 레코드를 부품 단위로 디코딩 + `component_distribution`. 기본적으로 collect와 같은 시간창(`time_window_days=30`) |
+| `analyze_minidump` | 단일/배치(`all`). typed `status`(analyzed_full / header_only / unavailable_no_admin / unavailable_no_debugger / no_dump) + `is_admin` + 복사 가이드 `suggestions`. 배치는 재발 모듈/bugcheck 집계 |
+| `build_support_bundle` | 2단계: `dry_run=true`(기본)는 계획+누출 프로필만, `dry_run=false`로 zip 생성. 번들에 파일별 SHA-256+누출 매니페스트(`bundle_manifest.json`) |
+| `drill_down` | 스트림별 원본 레코드 페이지 조회 |
+
+`decode_whea`/`analyze_minidump`/`drill_down`은 선택적 `redact` 플래그가 있어 공유용으로 출력의 PII(사용자 경로/계정/PC명 등)를 마스킹할 수 있습니다(기본 false — 세션 내 분석엔 원본 필요). 모든 도구는 텍스트와 함께 `structuredContent`(형식 있는 데이터)를 반환하고, 실패 시 안정적 에러코드(`UNSUPPORTED_OS`, `NO_POWERSHELL`, `CONSTRAINED_LANGUAGE`, `COLLECTOR_TIMEOUT`, `PARSE_ERROR` 등)를 붙입니다.
+
+리소스(resources)
+
+- `resource://bsod-dx/playbook`: 진단 방법론과 하드웨어 대 소프트웨어 판별 로직
+- `resource://bsod-dx/bugcheck-codes`: bugcheck 코드에서 이름과 전형 원인으로 가는 lookup
+- `resource://bsod-dx/whea-section-guids`: CPER section GUID에서 부품으로 가는 lookup
+
+프롬프트(prompt)
+
+- `bsod-triage`: 수집, 디코딩, 분석을 오케스트레이션하고 정해진 리포트 형식으로 합성하도록 지시합니다. 클라이언트에서는 `/bsod-triage` 슬래시 커맨드로 노출됩니다.
+
+## 데이터 흐름
+
+1. 사용자가 `/bsod-triage`를 실행합니다.
+2. 호스트 LLM이 `collect_crash_evidence`를 호출합니다.
+3. 서버가 `collect.ps1`을 실행하고, 그 JSON을 받아 다음을 수행합니다.
+   - 배열 필드 정규화(PowerShell의 단일 원소 직렬화 보정)
+   - bugcheck 이름을 lookup table에서 채움
+   - 결정론적 신호(`derived_signals`)를 TypeScript에서 계산
+   - 상관 계산용 내부 필드 제거 후 최종 결과 반환
+4. WHEA가 있으면 `decode_whea`, 최신 덤프가 있으면 `analyze_minidump`를 호출합니다.
+5. LLM이 playbook과 lookup 리소스를 근거로 리포트를 작성합니다.
+
+## 결정론적 신호 (deterministic signals)
+
+환각을 막기 위해, 다음 값은 모델이 아니라 코드가 계산합니다.
+
+- `distinct_bugcheck_codes`: 서로 다른 bugcheck 코드 수
+- `whea_present`: WHEA 레코드 존재 여부
+- `whea_bsod_time_correlation`: BSOD 직전 15분 구간에 WHEA가 몰리는 정도(strong, weak, none)
+- `hardware_indicator`, `driver_indicator`: 가중 합 점수로 산출한 high, medium, low 지표
+- `confidence`: 서버가 계산한 신뢰도 상한. 호스트 LLM은 이보다 높은 신뢰도를 보고할 수 없습니다(낮추는 것은 허용).
+- `evidence_basis`: 각 지표 점수가 어떤 카운트에서 나왔는지의 감사 가능한 근거 목록.
+- `caveats`: 신호를 신중히 읽어야 할 이유(부분 수집/타임아웃, 증거 빈약, 표본 분류 등).
+- `notes`: 위 판단의 근거가 되는 사실 관찰(영문). 호스트 LLM이 사용자 언어로 옮겨 리포트에 인용합니다.
+
+지표 산출 시 다음을 지킵니다. (1) 크래시가 전혀 없는 머신에서는 "최근 드라이버 변경"이나 "WHEA 부재" 같은 약한 소프트웨어 신호만으로 지표를 올리지 않습니다(게이팅). (2) 드라이버류 코드만 여러 개 섞여 있을 때는 하드웨어 지표를 올리지 않습니다(플레이북 의도와 일치). (3) WHEA 볼륨은 corrected+recoverable+fatal로 보고 수집 기간으로 정규화합니다. 또한 Windows 메모리 진단이 "오류"를 보고하면(확정적 테스트 실패) 단독으로 하드웨어 지표를 high로 올립니다.
+
+WHEA severity 집계는 이벤트 Level이 아니라 권위 있는 CPER ErrorSeverity 필드를 기준으로 계산합니다. 따라서 corrected 오류가 fatal로 잘못 집계되어 하드웨어 고장을 거짓으로 단정하는 일을 방지합니다.
+
+## CPER 디코딩
+
+WHEA-Logger 이벤트의 RawData에서 UEFI Common Platform Error Record를 직접 파싱합니다. 디코더는 `collect.ps1`과 `decode-whea.ps1`이 공유하는 단일 모듈 `ps/Cper.ps1`에 있으며(복붙 제거), GUID→부품 맵은 `whea-section-guids.json`에서 런타임에 만듭니다(리소스가 단일 진실 소스, 누락 시 내장 폴백).
+
+- 헤더: SectionCount는 0x0A(u16), ErrorSeverity는 0x0C(u32, 값 0~3)
+- section descriptor: 0x80에서 시작해 72바이트 간격, SectionOffset은 +0x00(u32), SectionType GUID는 +0x10
+- Processor Generic section의 error type 바이트(section data +0x0A): 0=Unknown, 1=Cache, 2=TLB, 3=Bus, 4=Micro-arch
+- Memory section: ValidationBits(u64) +0x00, ErrorStatus(u64) +0x08, **PhysicalAddress(u64) +0x10** — 물리주소는 ValidationBits의 bit 1이 켜졌을 때만 유효
+
+부품 분류는 최근 일부가 아니라 **수집 기간 내 전(全) 레코드를 섹션 단위로 집계**해 산출하며(`component_distribution` 예: `{cache: 590, memory: 2}`), 표본 상한을 넘으면 `classification_sampled`로 표시합니다. 골든 CPER 바이트 픽스처(`test/Cper.Tests.ps1`, Pester)가 오프셋·분류·severity 계약을 고정합니다.
+
+minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. signature는 PAGEDU64, BugCheckCode는 0x38(u32), 64비트 파라미터는 0x40, 0x48, 0x50, 0x58입니다.
+
+## 추가 하드웨어 증거 (메모리 진단 · 스토리지)
+
+- `memory_diagnostics`: Windows 메모리 진단 결과(이벤트 1101=정상, 1201=오류 발견)를 무권한으로 수집합니다. 통과/실패는 지속적 사실이므로 시간창에 제한하지 않습니다. "오류"는 확정적 DRAM 신호로 취급됩니다.
+- `storage`: `Get-PhysicalDisk`로 HealthStatus·MediaType를 무권한 수집하고, `include_admin_collectors=true`일 때 StorageReliabilityCounter(wear, 미정정 오류, 온도, 가동시간)를 추가로 읽습니다. 비정상 health/마모/미정정 오류는 디스크 의심 노트로 표면화됩니다.
+
+## 안전 및 프라이버시 모델
+
+- 읽기 전용, 무관리자: 관리자 권한이 필요한 수집기는 기본 비활성이며, 권한이 없으면 오류가 아니라 graceful skip으로 처리하고 `collection_meta`에 사유를 기록합니다.
+- 무네트워크: manifest에 네트워크 권한을 선언하지 않습니다. 디버거 호출도 오프라인(cache 전용 symbol path)으로만 수행합니다. PowerShell I/O 레이어는 청크 경계의 멀티바이트(한글)를 StringDecoder로 보존하고, 셸의 LanguageMode를 프로브해 Constrained Language Mode/AppLocker를 감지하며, 타임아웃 시 프로세스 트리를 종료합니다.
+- redaction: `build_support_bundle`은 기본적으로 텍스트 요약의 PII(PC명, 계정, 도메인, IP, email, MAC, 사용자 경로)를 마스킹하고 redaction 리포트를 함께 만듭니다. 머신 시리얼/UUID는 텍스트 요약에는 없지만 바이너리(`.nfo`/`.evtx`/`.dmp`)에는 들어 있고 이들은 마스킹할 수 없으므로, 번들의 누출 매니페스트가 파일별로 무엇이 노출되는지 SHA-256과 함께 명시합니다. staging 폴더는 성공·실패 모든 경로에서 `finally`로 정리합니다.
+- 보안 비활성화 금지: HVCI, VBS, Secure Boot 끄기, bcdedit 보안 변경, Driver Verifier, BIOS 플래시 등을 해결책으로 권고하지 않습니다. 불가피하게 언급할 때는 위험 경고와 함께 IT 경유로만 안내합니다.
+
+## 저장소 구조
+
+```
+src/
+  index.ts                # MCP 서버 엔트리(stdio), 등록
+  tools/                  # 도구 5종
+  prompts/bsodTriage.ts   # 오케스트레이션 프롬프트
+  resources/              # playbook(md), bugcheck-codes(json), whea-section-guids(json)
+  ps/                     # PowerShell 수집기 + 공유 디코더(Cper.ps1)
+  lib/                    # powershell, platform, schema, signals, redact, lookup, util, paths, version
+test/                     # 결정론 엔진 테스트(node) + golden CPER 픽스처(Cper.Tests.ps1, Pester)
+schemas/                  # 도구 입력 JSON Schema export (npm run schemas)
+scripts/                  # copy-assets, sync-version, export-schemas, make-icon
+.github/workflows/ci.yml  # windows-latest: typecheck/build/node/pester/pack
+```
+
+버전은 `package.json` 단일 소스입니다. 런타임은 `lib/version.ts`가 읽고, 빌드 시 `sync-version`이 `manifest.json`에 stamp하며, `collect.ps1`은 `-CollectorVersion` 인자로 받습니다.
+
+코드 내부의 주석, 지침, lookup 데이터, 신호 notes는 모두 영문입니다. 사용자에게 보이는 최종 리포트만 호스트 LLM이 사용자 언어로 작성합니다.

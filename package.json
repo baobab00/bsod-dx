@@ -1,0 +1,54 @@
+{
+  "name": "bsod-dx",
+  "version": "0.1.0",
+  "description": "Collects & analyzes Windows crash & hardware-error evidence (BSOD bugchecks, WHEA, boot timeline, minidumps). Read-only, no admin, no network. Local MCP server.",
+  "type": "module",
+  "bin": {
+    "bsod-dx": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "manifest.json",
+    "icon.png",
+    "README.md",
+    "ARCHITECTURE.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/copy-assets.mjs && node scripts/sync-version.mjs",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "inspect": "npx -y @modelcontextprotocol/inspector node dist/index.js",
+    "prepack": "node scripts/sync-version.mjs",
+    "prepublishOnly": "npm run build",
+    "pack": "npm run build && npx -y @modelcontextprotocol/mcpb pack",
+    "test": "npm run build && node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs",
+    "test:ps": "pwsh -NoProfile -Command \"Invoke-Pester -Path test -CI\"",
+    "test:all": "npm test && npm run test:ps",
+    "schemas": "npm run build && node scripts/export-schemas.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "modelcontextprotocol",
+    "bsod",
+    "windows",
+    "crash",
+    "whea",
+    "diagnostics"
+  ],
+  "author": "hnpark",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.21",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0",
+    "zod-to-json-schema": "3.25.2"
+  }
+}

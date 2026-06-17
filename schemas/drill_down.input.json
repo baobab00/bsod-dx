@@ -1,0 +1,49 @@
+{
+  "$ref": "#/definitions/drill_down",
+  "definitions": {
+    "drill_down": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "type": "string",
+          "enum": [
+            "bugchecks",
+            "whea",
+            "timeline",
+            "drivers",
+            "hotfixes",
+            "codeintegrity"
+          ],
+          "description": "Which evidence stream to page through raw records for."
+        },
+        "filter": {
+          "type": "string",
+          "description": "Case-insensitive substring filter applied to each record."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 50,
+          "description": "Max records to return. Default 50."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Records to skip from the start (for paging). Default 0."
+        },
+        "redact": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mask PII (user paths, PC name, account, domain, IP/email/MAC) in the output for safe sharing. Diagnostic identifiers (driver/device names, GUIDs, addresses) are kept. Default false."
+        }
+      },
+      "required": [
+        "stream"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

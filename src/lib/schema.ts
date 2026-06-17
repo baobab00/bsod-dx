@@ -1,0 +1,401 @@
+// Central contract: tool input schemas (zod) + normalized output types.
+// Everything downstream (tools, signals, PowerShell JSON shapes) agrees here.
+import { z } from "zod";
+
+export const SCHEMA_VERSION = "1";
+
+/**
+ * Schema migration extension point. The TS layer owns `schema_version`, and
+ * normalizeRaw() in collectCrashEvidence defensively fills missing/renamed
+ * sections — which is the de-facto forward-compat path today. If a future
+ * collector ever emits an older structural shape, register an explicit
+ * "<from>-><to>" transform here so cached `.mcpb` collectors upgrade cleanly.
+ */
+export const SCHEMA_MIGRATIONS: Record<
+  string,
+  (raw: Record<string, unknown>) => Record<string, unknown>
+> = {};
+
+// ---------------------------------------------------------------------------
+// Tool input schemas (ZodRawShape — passed straight to server.registerTool)
+// ---------------------------------------------------------------------------
+
+export const collectCrashEvidenceInput = {
+  time_window_days: z
+    .number()
+    .int()
+    .min(1)
+    .max(365)
+    .default(30)
+    .describe("How many days back to scan event logs (1-365). Default 30."),
+  include_admin_collectors: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Attempt collectors that need elevation (e.g. SMART). Default false; " +
+        "missing privileges cause a graceful skip, never an error.",
+    ),
+};
+
+// Shared optional redaction flag for the detail tools. Off by default because
+// in-session analysis needs the raw identifiers; turn on to share the output.
+const redactFlag = z
+  .boolean()
+  .default(false)
+  .describe(
+    "Mask PII (user paths, PC name, account, domain, IP/email/MAC) in the output " +
+      "for safe sharing. Diagnostic identifiers (driver/device names, GUIDs, " +
+      "addresses) are kept. Default false.",
+  );
+
+export const decodeWheaInput = {
+  max_records: z
+    .number()
+    .int()
+    .min(1)
+    .max(200)
+    .default(20)
+    .describe("Maximum number of WHEA CPER records to decode. Default 20."),
+  redact: redactFlag,
+  time_window_days: z
+    .number()
+    .int()
+    .min(0)
+    .max(365)
+    .default(30)
+    .describe(
+      "Scan WHEA records from the last N days (matches collect_crash_evidence so " +
+        "the two agree). 0 = all history. Default 30.",
+    ),
+};
+
+export const analyzeMinidumpInput = {
+  dump_path: z
+    .string()
+    .optional()
+    .describe(
+      "Absolute path to a .dmp file. If omitted, the newest minidump in " +
+        "C:\\Windows\\Minidump is analyzed.",
+    ),
+  all: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Analyze ALL recent minidumps (up to a cap) and report the recurring " +
+        "culprit module/bugcheck across them — the real driver signal — instead " +
+        "of a single dump. Ignores dump_path. Default false.",
+    ),
+  redact: redactFlag,
+};
+
+export const buildSupportBundleInput = {
+  redact: z
+    .boolean()
+    .default(true)
+    .describe(
+      "Mask PII (PC name, account, domain, IP, email, MAC, user paths) in the " +
+        "text summary and emit a redaction report. Note: machine serials/UUIDs " +
+        "are NOT in the text summary but DO appear in binary artifacts (msinfo " +
+        ".nfo, .evtx, .dmp) which cannot be masked — see the bundle's leak " +
+        "manifest. Default true.",
+    ),
+  include_memory_dump: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Include the full C:\\Windows\\MEMORY.DMP (large; may contain sensitive " +
+        "memory contents). Default false.",
+    ),
+  dry_run: z
+    .boolean()
+    .default(true)
+    .describe(
+      "Default true: return a PLAN (what would be bundled + per-type leak " +
+        "profile + redaction summary) WITHOUT writing or zipping anything. Call " +
+        "again with dry_run=false to actually build the .zip.",
+    ),
+};
+
+export const drillDownStreams = [
+  "bugchecks",
+  "whea",
+  "timeline",
+  "drivers",
+  "hotfixes",
+  "codeintegrity",
+] as const;
+
+export const drillDownInput = {
+  stream: z
+    .enum(drillDownStreams)
+    .describe("Which evidence stream to page through raw records for."),
+  filter: z
+    .string()
+    .optional()
+    .describe("Case-insensitive substring filter applied to each record."),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .default(50)
+    .describe("Max records to return. Default 50."),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .default(0)
+    .describe("Records to skip from the start (for paging). Default 0."),
+  redact: redactFlag,
+};
+
+export type DrillDownStream = (typeof drillDownStreams)[number];
+
+// ---------------------------------------------------------------------------
+// Normalized collection output
+// ---------------------------------------------------------------------------
+
+export interface RamModule {
+  manufacturer: string | null;
+  part: string | null;
+  gb: number | null;
+  speed: number | null;
+  configured: number | null;
+  slot: string | null;
+  ecc: boolean | null;
+}
+
+export interface SystemEnv {
+  pc_name: string | null;
+  board: string | null;
+  bios_version: string | null;
+  bios_date: string | null;
+  cpu: string | null;
+  cpu_cores: number | null;
+  cpu_threads: number | null;
+  microcode_current: string | null;
+  microcode_bios: string | null;
+  ram_total_gb: number | null;
+  ram_modules: RamModule[];
+  os_caption: string | null;
+  os_display_version: string | null;
+  os_build: string | null;
+  os_install_date: string | null;
+  vbs_status: number | string | null;
+  hvci_running: number | string | null;
+  hypervisor_present: boolean | null;
+}
+
+export interface BugcheckByCode {
+  code: string;
+  name: string;
+  count: number;
+  first: string | null;
+  last: string | null;
+}
+
+export interface BugcheckEvent {
+  time: string;
+  code: string;
+  name: string;
+  params: string[];
+  dump_file: string | null;
+}
+
+export interface Bugchecks {
+  total: number;
+  by_code: BugcheckByCode[];
+  events: BugcheckEvent[];
+}
+
+export interface WheaByDay {
+  date: string;
+  count: number;
+}
+
+export interface WheaDecodedSection {
+  index: number;
+  type_guid: string;
+  component: string;
+  processor_error_type?: string | null;
+  memory_physical_address?: string | null;
+  memory_valid?: boolean;
+}
+
+export interface WheaDecodedRecord {
+  time: string;
+  severity: string;
+  section_count: number;
+  sections: WheaDecodedSection[];
+  processor_error_type: string | null;
+  component: string;
+}
+
+export type ComponentClass =
+  | "cache"
+  | "memory"
+  | "pcie"
+  | "processor"
+  | "firmware"
+  | "platform"
+  | "mixed"
+  | "unknown";
+
+export interface Whea {
+  total: number;
+  provider: string | null;
+  event_id: number | null;
+  level: string | null;
+  by_day: WheaByDay[];
+  decoded_sample: WheaDecodedRecord[];
+  component_classification: ComponentClass;
+  /** {component: count} over the full classified population (anti-sampling-bias). */
+  component_distribution?: Record<string, number>;
+  /** how many records were actually decoded for classification. */
+  classified_records?: number;
+  /** true when total exceeded the classify cap and classification used a recent sample. */
+  classification_sampled?: boolean;
+  /** severity tallies across all in-window records (deterministic, code-counted). */
+  severity_summary?: WheaSeveritySummary;
+}
+
+export interface WheaSeveritySummary {
+  corrected: number;
+  fatal: number;
+  recoverable: number;
+  info: number;
+  other: number;
+}
+
+/** Summary-first per-stream view: counts + bounds. Raw timestamps via drill_down. */
+export interface TimeStreamSummary {
+  count: number;
+  first: string | null;
+  last: string | null;
+}
+
+export interface Timeline {
+  boots: TimeStreamSummary;
+  crashes: TimeStreamSummary;
+  clean_shutdowns: TimeStreamSummary;
+  dirty_shutdowns: TimeStreamSummary;
+  boot_loop_detected: boolean;
+}
+
+export interface HotfixChange {
+  id: string;
+  installed_on: string | null;
+}
+
+export interface DriverChange {
+  device: string | null;
+  version: string | null;
+  date: string | null;
+}
+
+export interface Changes {
+  recent_hotfixes: HotfixChange[];
+  recent_drivers: DriverChange[];
+  os_install_date: string | null;
+}
+
+export interface CodeIntegrityEvent {
+  id: number;
+  count: number;
+  sample_first_line: string | null;
+}
+
+export interface Integrity {
+  codeintegrity_events_by_id: CodeIntegrityEvent[];
+}
+
+export interface MemoryDiagnostics {
+  ran: boolean;
+  last_result: "passed" | "errors" | "unknown";
+  last_time: string | null;
+  passed: number;
+  errors: number;
+}
+
+export interface StorageDisk {
+  device: string | null;
+  media_type: string | null;
+  health: string | null;
+  operational: string | null;
+  /** SSD wear % (admin-only via StorageReliabilityCounter). */
+  wear_pct: number | null;
+  temperature_c: number | null;
+  power_on_hours: number | null;
+  read_errors_uncorrected: number | null;
+  write_errors_uncorrected: number | null;
+}
+
+export interface Storage {
+  disks: StorageDisk[];
+  /** true when admin-only SMART/reliability counters were actually read. */
+  reliability_counters_available: boolean;
+}
+
+export type Indicator = "high" | "medium" | "low";
+export type Correlation = "strong" | "weak" | "none";
+
+export interface DerivedSignals {
+  distinct_bugcheck_codes: number;
+  whea_present: boolean;
+  whea_bsod_time_correlation: Correlation;
+  hardware_indicator: Indicator;
+  driver_indicator: Indicator;
+  /**
+   * Server-computed confidence in the overall hardware/driver verdict. The host
+   * LLM MUST NOT report a confidence higher than this; it may go lower.
+   */
+  confidence: Indicator;
+  /** The exact counted facts each indicator point was derived from (auditable). */
+  evidence_basis: string[];
+  notes: string[];
+  /** Reasons to read the signals cautiously (partial collection, thin evidence, sampling). */
+  caveats: string[];
+}
+
+export interface SkippedCollector {
+  collector: string;
+  reason: string;
+}
+
+export interface CollectionMeta {
+  os_supported: boolean;
+  is_admin: boolean;
+  time_window_days: number;
+  shell?: string | null;
+  collector_version?: string;
+  skipped: SkippedCollector[];
+  errors: string[];
+  timed_out?: boolean;
+}
+
+export interface CrashEvidence {
+  schema_version: string;
+  collected_at: string;
+  system_env: SystemEnv;
+  bugchecks: Bugchecks;
+  whea: Whea;
+  timeline: Timeline;
+  changes: Changes;
+  integrity: Integrity;
+  memory_diagnostics: MemoryDiagnostics;
+  storage: Storage;
+  derived_signals: DerivedSignals;
+  collection_meta: CollectionMeta;
+}
+
+/**
+ * Shape emitted by collect.ps1 — the normalized data MINUS derived_signals
+ * (those are computed deterministically in TypeScript), PLUS internal `_raw_*`
+ * timestamp arrays used only for the signals computation and stripped before
+ * the result is returned to the host.
+ */
+export interface RawCollection
+  extends Omit<CrashEvidence, "derived_signals" | "schema_version" | "collected_at"> {
+  _raw_bugcheck_times?: string[];
+  _raw_whea_times?: string[];
+}

@@ -1,0 +1,26 @@
+{
+  "$ref": "#/definitions/analyze_minidump",
+  "definitions": {
+    "analyze_minidump": {
+      "type": "object",
+      "properties": {
+        "dump_path": {
+          "type": "string",
+          "description": "Absolute path to a .dmp file. If omitted, the newest minidump in C:\\Windows\\Minidump is analyzed."
+        },
+        "all": {
+          "type": "boolean",
+          "default": false,
+          "description": "Analyze ALL recent minidumps (up to a cap) and report the recurring culprit module/bugcheck across them — the real driver signal — instead of a single dump. Ignores dump_path. Default false."
+        },
+        "redact": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mask PII (user paths, PC name, account, domain, IP/email/MAC) in the output for safe sharing. Diagnostic identifiers (driver/device names, GUIDs, addresses) are kept. Default false."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

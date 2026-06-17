@@ -1,0 +1,16 @@
+{
+  "_description": "Healthy machine: no bugchecks, no WHEA. Expect all indicators low, whea_present=false, correlation=none.",
+  "system_env": { "pc_name": "PC-REDACTED" },
+  "bugchecks": { "total": 0, "by_code": [], "events": [] },
+  "whea": {
+    "total": 0, "provider": null, "event_id": null, "level": null,
+    "by_day": [], "decoded_sample": [], "component_classification": "unknown",
+    "severity_summary": { "corrected": 0, "fatal": 0, "recoverable": 0, "info": 0, "other": 0 }
+  },
+  "timeline": { "boots": [], "crashes": [], "clean_shutdowns": [], "dirty_shutdowns": [], "boot_loop_detected": false },
+  "changes": { "recent_hotfixes": [], "recent_drivers": [], "os_install_date": "2026-01-01T00:00:00+09:00" },
+  "integrity": { "codeintegrity_events_by_id": [] },
+  "collection_meta": { "os_supported": true, "is_admin": false, "time_window_days": 30, "skipped": [], "errors": [] },
+  "_raw_bugcheck_times": [],
+  "_raw_whea_times": []
+}

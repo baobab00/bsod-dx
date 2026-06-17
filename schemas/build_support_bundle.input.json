@@ -1,0 +1,27 @@
+{
+  "$ref": "#/definitions/build_support_bundle",
+  "definitions": {
+    "build_support_bundle": {
+      "type": "object",
+      "properties": {
+        "redact": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mask PII (PC name, account, domain, IP, email, MAC, user paths) in the text summary and emit a redaction report. Note: machine serials/UUIDs are NOT in the text summary but DO appear in binary artifacts (msinfo .nfo, .evtx, .dmp) which cannot be masked — see the bundle's leak manifest. Default true."
+        },
+        "include_memory_dump": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include the full C:\\Windows\\MEMORY.DMP (large; may contain sensitive memory contents). Default false."
+        },
+        "dry_run": {
+          "type": "boolean",
+          "default": true,
+          "description": "Default true: return a PLAN (what would be bundled + per-type leak profile + redaction summary) WITHOUT writing or zipping anything. Call again with dry_run=false to actually build the .zip."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

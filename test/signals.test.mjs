@@ -1,0 +1,155 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { computeSignals } from "../dist/lib/signals.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const load = (n) => JSON.parse(readFileSync(resolve(here, "fixtures", n), "utf8"));
+
+test("hardware/cache golden case -> hardware high, strong WHEA-BSOD correlation, high confidence", () => {
+  const s = computeSignals(load("hardware-cache.json"));
+  assert.equal(s.whea_present, true);
+  assert.equal(s.distinct_bugcheck_codes, 5);
+  assert.equal(s.whea_bsod_time_correlation, "strong");
+  assert.equal(s.hardware_indicator, "high");
+  assert.equal(s.confidence, "high");
+  assert.ok(s.notes.some((n) => n.includes("608")), "should note WHEA count");
+  assert.ok(s.notes.some((n) => n.includes("cache")), "should note cache component");
+  assert.ok(s.evidence_basis.length > 0, "should expose the counted evidence basis");
+});
+
+test("driver case -> driver high, hardware low, no WHEA, high confidence", () => {
+  const s = computeSignals(load("driver.json"));
+  assert.equal(s.whea_present, false);
+  assert.equal(s.driver_indicator, "high");
+  assert.equal(s.hardware_indicator, "low");
+  assert.equal(s.whea_bsod_time_correlation, "none");
+  assert.equal(s.confidence, "high");
+});
+
+test("clean machine -> all indicators low, low confidence, nothing-to-diagnose caveat", () => {
+  const s = computeSignals(load("clean.json"));
+  assert.equal(s.whea_present, false);
+  assert.equal(s.hardware_indicator, "low");
+  assert.equal(s.driver_indicator, "low");
+  assert.equal(s.distinct_bugcheck_codes, 0);
+  assert.equal(s.whea_bsod_time_correlation, "none");
+  assert.equal(s.confidence, "low");
+  assert.ok(s.caveats.some((c) => c.toLowerCase().includes("nothing to diagnose")));
+});
+
+test("REGRESSION: stable machine + recent driver but ZERO crashes -> driver indicator low (not medium)", () => {
+  // Reproduces the old false positive: recent_drivers(+1) and !wheaPresent(+1)
+  // scored driver_indicator 'medium' on a machine that never crashed.
+  const s = computeSignals({
+    bugchecks: { total: 0, by_code: [], events: [] },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [{ device: "GPU", version: "1.0", date: "2026-06-01T00:00:00Z" }] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  assert.equal(s.driver_indicator, "low", "no crash must not yield a driver-fault indicator");
+  assert.equal(s.hardware_indicator, "low");
+  assert.equal(s.confidence, "low");
+});
+
+test("REGRESSION: three DRIVER-class codes must NOT inflate the hardware indicator", () => {
+  // 0xD1 / 0x133 / 0x9F are all driver-class; the 'mixed codes -> hardware'
+  // boost must not fire because none is a non-driver code.
+  const s = computeSignals({
+    bugchecks: {
+      total: 9,
+      by_code: [
+        { code: "0x000000d1", name: "DRIVER_IRQL_NOT_LESS_OR_EQUAL", count: 3, first: null, last: null },
+        { code: "0x00000133", name: "DPC_WATCHDOG_VIOLATION", count: 3, first: null, last: null },
+        { code: "0x0000009f", name: "DRIVER_POWER_STATE_FAILURE", count: 3, first: null, last: null },
+      ],
+      events: [],
+    },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  assert.equal(s.hardware_indicator, "low", "all-driver code mix must not score hardware");
+  // No dominant code (3 codes evenly split) so driver stays medium, not high —
+  // the point is hardware must NOT be inflated by a driver-only code mix.
+  assert.notEqual(s.driver_indicator, "low");
+});
+
+test("REGRESSION: a single corrected WHEA error + decoded component must not reach hardware medium", () => {
+  const s = computeSignals({
+    bugchecks: { total: 0, by_code: [], events: [] },
+    whea: {
+      total: 1,
+      by_day: [{ date: "2026-06-01", count: 1 }],
+      decoded_sample: [],
+      component_classification: "cache",
+      severity_summary: { corrected: 1, fatal: 0, recoverable: 0, info: 0, other: 0 },
+    },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  assert.equal(s.hardware_indicator, "low", "one corrected error is too thin to score a component");
+});
+
+test("v2.x: Windows Memory Diagnostic errors -> hardware high + high confidence", () => {
+  const s = computeSignals({
+    bugchecks: {
+      total: 2,
+      by_code: [{ code: "0x0000001a", name: "MEMORY_MANAGEMENT", count: 2, first: null, last: null }],
+      events: [],
+    },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    memory_diagnostics: { ran: true, last_result: "errors", last_time: "2026-06-10T00:00:00Z", passed: 0, errors: 1 },
+    storage: { disks: [], reliability_counters_available: false },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  assert.equal(s.hardware_indicator, "high", "a definitive memtest failure is a strong hardware signal");
+  assert.equal(s.confidence, "high");
+  assert.ok(s.notes.some((n) => n.toLowerCase().includes("memory diagnostic")));
+});
+
+test("v2.x: degraded storage health surfaces a note", () => {
+  const s = computeSignals({
+    bugchecks: { total: 1, by_code: [{ code: "0x0000007a", name: "KERNEL_DATA_INPAGE_ERROR", count: 1, first: null, last: null }], events: [] },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    memory_diagnostics: { ran: false, last_result: "unknown", last_time: null, passed: 0, errors: 0 },
+    storage: {
+      disks: [{ device: "NVMe SSD", media_type: "SSD", health: "Warning", operational: "Degraded", wear_pct: 92, temperature_c: 55, power_on_hours: 30000, read_errors_uncorrected: 3, write_errors_uncorrected: 0 }],
+      reliability_counters_available: true,
+    },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  assert.ok(s.notes.some((n) => n.toLowerCase().includes("storage health concern")));
+});
+
+test("timed-out collection lowers confidence and adds a caveat", () => {
+  const base = load("driver.json");
+  base.collection_meta.timed_out = true;
+  const s = computeSignals(base);
+  assert.ok(s.caveats.some((c) => c.toLowerCase().includes("timed out")));
+  assert.notEqual(s.confidence, "high", "a partial collection must not stay high-confidence");
+});

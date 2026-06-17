@@ -1,0 +1,366 @@
+// Deterministic signal computation (anti-hallucination).
+//
+// These signals are computed in code from counted evidence, NOT inferred by an
+// LLM. They give the host model a factual scaffold (counts, correlations,
+// indicators, a server-computed confidence) so its narrative cannot contradict
+// the data. Thresholds are documented inline; `evidence_basis` records the exact
+// counted facts each indicator point came from, so a maintainer (or the host)
+// can audit *why* a score landed where it did. Notes/evidence are in English;
+// the host LLM renders the user-facing report in the user's language.
+import type {
+  Correlation,
+  DerivedSignals,
+  Indicator,
+  RawCollection,
+} from "./schema.js";
+
+// Bugcheck codes that, per the playbook (§3), lean hardware. 0x20001
+// (HYPERVISOR_ERROR) only counts as a hardware signal when WHEA is also present
+// — on its own it does not localize the cause.
+const HARDWARE_CODES = new Set<number>([
+  0x124, // WHEA_UNCORRECTABLE_ERROR
+  0x9c, // MACHINE_CHECK_EXCEPTION
+  0x101, // CLOCK_WATCHDOG_TIMEOUT
+  0xbe, // ATTEMPTED_WRITE_TO_READONLY_MEMORY (bit-flip / memory corruption)
+]);
+const HARDWARE_CODES_WITH_WHEA = new Set<number>([
+  0x20001, // HYPERVISOR_ERROR — hardware-leaning only alongside WHEA
+]);
+
+// Codes that lean driver/software (playbook §3 quick table).
+const DRIVER_CODES = new Set<number>([
+  0xd1, // DRIVER_IRQL_NOT_LESS_OR_EQUAL
+  0x133, // DPC_WATCHDOG_VIOLATION
+  0x9f, // DRIVER_POWER_STATE_FAILURE
+  0xc9, // DRIVER_VERIFIER_IOMANAGER_VIOLATION
+  0xce, // DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS
+  0xea, // THREAD_STUCK_IN_DEVICE_DRIVER
+]);
+
+const CORRELATION_WINDOW_MS = 15 * 60 * 1000; // WHEA burst counts if within 15 min before a BSOD
+const WHEA_VOLUME_HIGH = 50; // sustained corrected/recoverable count -> strong volume
+const WHEA_BURST_PER_DAY = 20; // a single-day burst is an acute signal even at lower totals
+const WHEA_MIN_FOR_COMPONENT = 5; // below this, a decoded component is too thin to score
+
+/** Parse a bugcheck code to a number, hex-aware and consistent with util.ts. */
+function codeNum(code: string): number | null {
+  const t = code.trim().toLowerCase();
+  const n = t.startsWith("0x") ? Number(t) : parseInt(t, 16);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseTimes(times: string[] | undefined): number[] {
+  if (!times) return [];
+  const out: number[] = [];
+  for (const t of times) {
+    const ms = Date.parse(t);
+    if (Number.isFinite(ms)) out.push(ms);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** Fraction of BSODs that had >=1 WHEA error in the 15 min immediately before. */
+function computeCorrelation(
+  bsodTimes: number[],
+  wheaTimes: number[],
+): { level: Correlation; hits: number; total: number } {
+  if (bsodTimes.length === 0 || wheaTimes.length === 0) {
+    return { level: "none", hits: 0, total: bsodTimes.length };
+  }
+  let hits = 0;
+  for (const t of bsodTimes) {
+    const has = wheaTimes.some((w) => w <= t && w >= t - CORRELATION_WINDOW_MS);
+    if (has) hits++;
+  }
+  const fraction = hits / bsodTimes.length;
+  const level: Correlation = fraction >= 0.5 ? "strong" : fraction > 0 ? "weak" : "none";
+  return { level, hits, total: bsodTimes.length };
+}
+
+function indicatorFromScore(score: number, highAt: number, mediumAt: number): Indicator {
+  if (score >= highAt) return "high";
+  if (score >= mediumAt) return "medium";
+  return "low";
+}
+
+function lower(ind: Indicator): Indicator {
+  return ind === "high" ? "medium" : ind === "medium" ? "low" : "low";
+}
+
+export function computeSignals(raw: RawCollection): DerivedSignals {
+  const notes: string[] = [];
+  const evidence_basis: string[] = [];
+  const caveats: string[] = [];
+
+  const byCode = raw.bugchecks?.by_code ?? [];
+  const distinct = byCode.length;
+  const whea = raw.whea;
+  const wheaTotal = whea?.total ?? 0;
+  const wheaPresent = wheaTotal > 0;
+  const sev = whea?.severity_summary;
+  const windowDays = Math.max(1, raw.collection_meta?.time_window_days ?? 30);
+  const memDiag = raw.memory_diagnostics;
+  const memDiagErrors = memDiag?.last_result === "errors";
+
+  // A "crash" exists if any bugcheck was recorded. Soft software signals (a
+  // recent driver change, the *absence* of WHEA) must NOT manufacture a fault
+  // on a machine that never crashed — they only break ties among real crashes.
+  const totalBugchecks =
+    raw.bugchecks?.total && raw.bugchecks.total > 0
+      ? raw.bugchecks.total
+      : byCode.reduce((s, c) => s + (c.count ?? 0), 0);
+  const hasCrash = totalBugchecks > 0 || distinct > 0;
+
+  const bsodTimes = parseTimes(raw._raw_bugcheck_times);
+  const wheaTimes = parseTimes(raw._raw_whea_times);
+  const corr = computeCorrelation(bsodTimes, wheaTimes);
+
+  // Categorize present codes.
+  const presentNums = byCode
+    .map((c) => ({ ...c, num: codeNum(c.code) }))
+    .filter((c): c is typeof c & { num: number } => c.num !== null);
+  const hardwareHits = presentNums.filter(
+    (c) => HARDWARE_CODES.has(c.num) || (wheaPresent && HARDWARE_CODES_WITH_WHEA.has(c.num)),
+  );
+  const driverHits = presentNums.filter((c) => DRIVER_CODES.has(c.num));
+  // Distinct codes that are NOT driver-class — only these justify the
+  // "mixed codes -> hardware" inference (a single flaky driver can emit several
+  // distinct driver codes, which must not inflate the HARDWARE score).
+  const distinctNonDriver = presentNums.filter((c) => !DRIVER_CODES.has(c.num)).length;
+
+  // Dominant code (by count) for "same code repeated" reasoning.
+  const dominant = [...presentNums].sort((a, b) => b.count - a.count)[0];
+  const dominantShare = dominant && totalBugchecks > 0 ? dominant.count / totalBugchecks : 0;
+  const dominantIsDriver = dominant ? DRIVER_CODES.has(dominant.num) : false;
+
+  // WHEA actionable volume (info-level records are noise) + daily burst.
+  const actionable = sev ? sev.corrected + sev.recoverable + sev.fatal : wheaPresent ? wheaTotal : 0;
+  const maxDaily = (whea?.by_day ?? []).reduce((m, d) => Math.max(m, d.count ?? 0), 0);
+  const perDay = actionable / windowDays;
+  const highVolume = actionable >= WHEA_VOLUME_HIGH || maxDaily >= WHEA_BURST_PER_DAY;
+
+  // --- Hardware score ---------------------------------------------------
+  let hw = 0;
+  if (sev && sev.fatal > 0) {
+    hw += 3; // uncorrectable = near-certain hardware fault
+    evidence_basis.push(`WHEA Fatal/Uncorrectable=${sev.fatal} (+3 hardware)`);
+  } else if (wheaPresent && highVolume) {
+    hw += 2;
+    evidence_basis.push(
+      `WHEA actionable=${actionable} over ${windowDays}d (~${perDay.toFixed(1)}/day, peak ${maxDaily}/day) (+2 hardware)`,
+    );
+  } else if (wheaPresent) {
+    hw += 1;
+    evidence_basis.push(`WHEA present, actionable=${actionable} (+1 hardware)`);
+  }
+
+  if (distinctNonDriver >= 3) {
+    hw += 2;
+    evidence_basis.push(`${distinctNonDriver} distinct non-driver bugcheck codes (+2 hardware)`);
+  } else if (distinctNonDriver === 2) {
+    hw += 1;
+    evidence_basis.push(`2 distinct non-driver bugcheck codes (+1 hardware)`);
+  }
+
+  if (hardwareHits.length > 0) {
+    hw += 1;
+    evidence_basis.push(`hardware-class code(s): ${hardwareHits.map((c) => c.code).join(", ")} (+1 hardware)`);
+  }
+  if (corr.level === "strong") {
+    hw += 2;
+    evidence_basis.push(`WHEA clusters <15min before ${corr.hits}/${corr.total} BSODs (+2 hardware)`);
+  } else if (corr.level === "weak") {
+    hw += 1;
+    evidence_basis.push(`WHEA before ${corr.hits}/${corr.total} BSODs (+1 hardware)`);
+  }
+
+  // A concretely decoded component strengthens the hardware case — but only with
+  // enough WHEA volume that the classification is meaningful (a single corrected
+  // error with a decoded component must not reach 'medium' on its own).
+  const comp = whea?.component_classification;
+  if (comp && comp !== "unknown" && actionable >= WHEA_MIN_FOR_COMPONENT) {
+    hw += 1;
+    evidence_basis.push(`decoded WHEA component=${comp} with sufficient volume (+1 hardware)`);
+  }
+
+  // Windows Memory Diagnostic reporting actual errors is a DEFINITIVE test
+  // failure (not a correlation), so it alone is enough for a high hardware
+  // indicator — unlike a single corrected WHEA record.
+  if (memDiagErrors) {
+    hw += 4;
+    evidence_basis.push(
+      `Windows Memory Diagnostic found errors${memDiag?.last_time ? ` (${memDiag.last_time})` : ""} (+4 hardware, definitive)`,
+    );
+  }
+
+  const hardware_indicator = indicatorFromScore(hw, 4, 2);
+
+  // --- Driver score -----------------------------------------------------
+  let drv = 0;
+  if (dominantIsDriver && dominantShare >= 0.6 && distinct <= 2) {
+    drv += 2;
+    evidence_basis.push(
+      `bugchecks concentrated on driver code ${dominant!.code} (${Math.round(dominantShare * 100)}%) (+2 driver)`,
+    );
+  }
+  if (driverHits.length > 0) {
+    drv += 1;
+    evidence_basis.push(`driver-class code(s): ${driverHits.map((c) => c.code).join(", ")} (+1 driver)`);
+  }
+  // Soft signals: only meaningful when there is an actual crash to attribute.
+  if (hasCrash && (raw.changes?.recent_drivers?.length ?? 0) > 0) {
+    drv += 1;
+    evidence_basis.push(`${raw.changes!.recent_drivers.length} recently changed driver(s) + crashes present (+1 driver)`);
+  }
+  if (hasCrash && !wheaPresent) {
+    drv += 1;
+    evidence_basis.push(`crashes present with no WHEA hardware evidence (+1 driver)`);
+  }
+
+  const driver_indicator = indicatorFromScore(drv, 3, 2);
+
+  // --- Confidence (server-computed; the host may not raise it) -----------
+  let confidence: Indicator;
+  const hwHigh = hardware_indicator === "high";
+  const drvHigh = driver_indicator === "high";
+  if (!hasCrash && !wheaPresent) {
+    confidence = "low";
+  } else if (hwHigh && drvHigh) {
+    confidence = "medium"; // conflicting strong signals -> ambiguous, not high
+  } else if (hwHigh) {
+    confidence =
+      (sev && sev.fatal > 0) || memDiagErrors || corr.level === "strong" ? "high" : "medium";
+  } else if (drvHigh) {
+    confidence = dominantIsDriver && dominantShare >= 0.6 ? "high" : "medium";
+  } else {
+    confidence = hardware_indicator === "medium" || driver_indicator === "medium" ? "medium" : "low";
+  }
+
+  // --- Caveats (and confidence downgrades for shaky evidence) -----------
+  if (raw.collection_meta?.timed_out) {
+    caveats.push("Collection timed out; evidence may be partial and the indicators less reliable.");
+    confidence = lower(confidence);
+  }
+  if (whea?.classification_sampled) {
+    caveats.push(
+      `WHEA component classification used a recent sample of ${whea.classified_records ?? "?"} of ${wheaTotal} records.`,
+    );
+  }
+  if (wheaPresent && !hasCrash) {
+    caveats.push(
+      "WHEA hardware errors are present but no BSOD/bugcheck was recorded in the window; corrected errors can accumulate without a crash — treat as a watch item.",
+    );
+  }
+  if (!hasCrash && !wheaPresent) {
+    caveats.push("No crashes and no WHEA errors in the window; there is nothing to diagnose.");
+  }
+
+  // --- Notes (factual observations, English; LLM localizes the report) -
+  if (wheaPresent) {
+    const parts: string[] = [`WHEA hardware errors: ${wheaTotal}`];
+    if (sev) {
+      const segs: string[] = [];
+      if (sev.corrected) segs.push(`Corrected ${sev.corrected}`);
+      if (sev.fatal) segs.push(`Fatal/Uncorrectable ${sev.fatal}`);
+      if (sev.recoverable) segs.push(`Recoverable ${sev.recoverable}`);
+      if (segs.length) parts.push(`(${segs.join(", ")})`);
+    }
+    notes.push(parts.join(" "));
+    if (comp && comp !== "unknown") {
+      const dist = whea?.component_distribution;
+      const distStr = dist
+        ? " [" + Object.entries(dist).map(([k, v]) => `${k}:${v}`).join(", ") + "]"
+        : "";
+      notes.push(`WHEA CPER decode: ${comp}${distStr}`);
+    }
+    if (sev && sev.fatal > 0) {
+      notes.push("Uncorrectable WHEA error present: strong hardware-failure signal");
+    }
+  } else {
+    notes.push("No WHEA hardware-error records");
+  }
+
+  if (distinct >= 3) {
+    notes.push(
+      `${distinct} distinct bugcheck codes (${distinctNonDriver} non-driver): a non-driver mix raises the likelihood of hardware (RAM/CPU/power/heat)`,
+    );
+  } else if (distinct > 0) {
+    notes.push(`${distinct} distinct bugcheck code(s)`);
+  }
+
+  if (hardwareHits.length > 0) {
+    const names = hardwareHits.map((c) => `${c.code} ${c.name}`.trim()).join(", ");
+    notes.push(`Hardware-class bugcheck(s) found: ${names}`);
+  }
+  if (dominantIsDriver && dominantShare >= 0.6) {
+    notes.push(
+      `Bugchecks concentrated on ${dominant!.code} ${dominant!.name} (${Math.round(dominantShare * 100)}%): suspect a specific driver`,
+    );
+  }
+
+  if (corr.level === "strong") {
+    notes.push(`WHEA errors cluster within 15 min before BSODs (${corr.hits}/${corr.total} BSODs)`);
+  } else if (corr.level === "weak") {
+    notes.push(`WHEA errors observed before some BSODs (${corr.hits}/${corr.total} BSODs)`);
+  }
+
+  const recentDrivers = raw.changes?.recent_drivers?.length ?? 0;
+  if (recentDrivers > 0 && hasCrash) {
+    notes.push(`${recentDrivers} recently changed driver(s) (check as a possible trigger)`);
+  }
+
+  // Driver-change <-> crash-onset correlation (temporal only, NOT causal): did
+  // crashes begin shortly AFTER a driver was changed?
+  if (hasCrash && bsodTimes.length > 0) {
+    const firstBsod = bsodTimes[0]!;
+    const onsetWindowMs = 14 * 24 * 60 * 60 * 1000;
+    for (const d of raw.changes?.recent_drivers ?? []) {
+      const dt = d.date ? Date.parse(d.date) : NaN;
+      if (Number.isFinite(dt) && dt <= firstBsod && firstBsod - dt <= onsetWindowMs) {
+        const days = Math.round((firstBsod - dt) / (24 * 60 * 60 * 1000));
+        const label = `${d.device ?? "a driver"}${d.version ? ` ${d.version}` : ""}`;
+        notes.push(`Crashes began ~${days} day(s) after ${label} was changed — possible trigger (temporal, not proof)`);
+        evidence_basis.push(`crash onset within ${days}d of driver change: ${label}`);
+        break;
+      }
+    }
+  }
+
+  // Memory diagnostics result (v2.x): durable, no-admin signal.
+  if (memDiagErrors) {
+    notes.push("Windows Memory Diagnostic found memory errors: strong DRAM hardware signal");
+  } else if (memDiag?.last_result === "passed") {
+    notes.push(`Windows Memory Diagnostic last passed${memDiag.last_time ? ` (${memDiag.last_time})` : ""} (weakens the RAM hypothesis)`);
+  }
+
+  // Storage health / SMART (v2.x): surface concerning disks.
+  const badDisks = (raw.storage?.disks ?? []).filter(
+    (d) =>
+      (d.health && d.health !== "Healthy" && d.health !== "") ||
+      (d.read_errors_uncorrected ?? 0) > 0 ||
+      (d.write_errors_uncorrected ?? 0) > 0 ||
+      (d.wear_pct ?? 0) >= 80,
+  );
+  if (badDisks.length > 0) {
+    notes.push(
+      `Storage health concern: ${badDisks
+        .map((d) => `${d.device ?? "disk"} (health=${d.health}${d.wear_pct != null ? `, wear ${d.wear_pct}%` : ""})`)
+        .join("; ")}`,
+    );
+    evidence_basis.push(`${badDisks.length} disk(s) reporting degraded health/wear/uncorrected errors`);
+  }
+
+  if (raw.timeline?.boot_loop_detected) notes.push("Boot-loop pattern detected");
+
+  return {
+    distinct_bugcheck_codes: distinct,
+    whea_present: wheaPresent,
+    whea_bsod_time_correlation: corr.level,
+    hardware_indicator,
+    driver_indicator,
+    confidence,
+    evidence_basis,
+    notes,
+    caveats,
+  };
+}

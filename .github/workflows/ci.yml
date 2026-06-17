@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build (compile + copy assets + stamp version)
+        run: npm run build
+
+      - name: Node tests (signals / redact / util)
+        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs
+
+      - name: Install Pester 5
+        shell: pwsh
+        run: Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Pester tests (CPER decoder golden fixtures)
+        shell: pwsh
+        run: Invoke-Pester -Path test -CI
+
+      - name: Pack .mcpb (validates manifest + icon)
+        run: npm run pack

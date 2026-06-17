@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.mcpb
+*.log
+*.tmp
+
+# Test output
+testResults.xml
+
+# Design spec / internal docs (not part of the distribution)
+docs/
+bsod-dx_PROJECT_SPEC.md
+
+# Local crash artifacts that may contain sensitive data (never commit)
+*.dmp
+*.evtx
+*.nfo
+bsod-dx-bundle-*/
+support-bundle-*.zip

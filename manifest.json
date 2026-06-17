@@ -1,0 +1,55 @@
+{
+  "manifest_version": "0.2",
+  "name": "bsod-dx",
+  "display_name": "BSOD-DX",
+  "version": "0.1.0",
+  "description": "Collects & analyzes Windows crash & hardware-error evidence (BSOD bugchecks, WHEA, boot timeline, minidumps). Read-only, no admin, no network.",
+  "long_description": "BSOD-DX is a local, read-only Windows crash-diagnostics MCP server. It gathers crash and hardware-error evidence that can be collected safely without administrator rights — BugCheck (BSOD) codes, WHEA hardware-error records (decoded down to the failing component via CPER), boot/shutdown timeline, recent driver/update changes, and minidump headers — normalizes it into a compact JSON summary, and computes deterministic signals so the host LLM can analyze it without hallucinating. No network access. No system changes. Never recommends disabling security features.",
+  "author": {
+    "name": "hnpark"
+  },
+  "license": "MIT",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/index.js"]
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32"],
+    "runtimes": {
+      "node": ">=18"
+    }
+  },
+  "tools": [
+    {
+      "name": "collect_crash_evidence",
+      "description": "Collect & normalize Windows crash/hardware-error evidence into a compact summary JSON."
+    },
+    {
+      "name": "decode_whea",
+      "description": "Decode WHEA-Logger CPER records to the failing component (cache/memory/PCIe)."
+    },
+    {
+      "name": "analyze_minidump",
+      "description": "Summarize a kernel minidump via WinDbg/cdb if present, else read the bugcheck from the dump header."
+    },
+    {
+      "name": "build_support_bundle",
+      "description": "Build a redacted .zip of crash artifacts (evtx + minidumps + msinfo + summary) for IT/support."
+    },
+    {
+      "name": "drill_down",
+      "description": "Return raw records for a single evidence stream (bugchecks/whea/timeline/drivers/hotfixes/codeintegrity)."
+    }
+  ],
+  "prompts": [
+    {
+      "name": "bsod-triage",
+      "description": "Orchestrate collection + decoding + analysis and synthesize a structured BSOD diagnostic report."
+    }
+  ]
+}
