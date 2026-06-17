@@ -16,7 +16,6 @@ tsconfig.json
 .mcpbignore
 CHANGELOG.md
 CONTRIBUTING.md
-SECURITY.md
 *.log
 *.tmp
 *.mcpb
