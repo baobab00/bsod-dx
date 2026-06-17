@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in bsod-dx misbehaves or a diagnosis looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please DO NOT paste raw, unredacted crash data. Run the relevant tool with
+        `redact: true`, or use `build_support_bundle` (dry_run first) and review the
+        leak manifest before sharing anything.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect vs. what you got?
+    validations:
+      required: true
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Which tool / surface
+      options:
+        - collect_crash_evidence
+        - decode_whea
+        - analyze_minidump
+        - build_support_bundle
+        - drill_down
+        - /bsod-triage prompt
+        - build / packaging / CI
+        - other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows build
+      description: "`winver` or os_build from collect_crash_evidence (e.g. 26200.xxxx)"
+  - type: input
+    id: version
+    attributes:
+      label: bsod-dx version
+      description: collection_meta.collector_version, or the installed .mcpb version
+  - type: input
+    id: shell
+    attributes:
+      label: PowerShell
+      description: pwsh 7+ or Windows PowerShell 5.1? (collection_meta.shell)
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted evidence
+      description: "`derived_signals`, `collection_meta.skipped/errors`, or a redacted snippet. No raw PII."
+      render: json

@@ -1,5 +1,9 @@
 # BSOD-DX
 
+[![CI](https://github.com/baobab00/bsod-dx/actions/workflows/ci.yml/badge.svg)](https://github.com/baobab00/bsod-dx/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D7)
+
 Windows 블루스크린(BSOD)과 하드웨어 오류를 진단하기 위한 로컬 MCP 서버입니다. Claude Desktop이나 Claude Code에 붙여서 사용합니다.
 
 PC에서 BSOD가 나면 어떤 로그를 어떻게 봐야 할지 막막합니다. BSOD-DX는 관리자 권한 없이 안전하게 모을 수 있는 크래시 증거를 한 번에 수집해서 정리합니다. BugCheck 코드, WHEA 하드웨어 오류, 부팅 타임라인, 미니덤프 같은 자료를 정규화하고, 호스트 LLM이 내장 playbook에 따라 원인을 분석하도록 돕습니다.

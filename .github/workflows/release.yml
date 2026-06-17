@@ -1,0 +1,72 @@
+name: Release
+
+# Tag a version (e.g. `git tag v0.1.0 && git push origin v0.1.0`) and this builds,
+# fully tests, packs the .mcpb, computes a SHA-256, and publishes a GitHub Release
+# with both attached. No signing keys or accounts needed — the runner's gh CLI is
+# authenticated by GITHUB_TOKEN.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # required to create the Release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify tag matches package.json version
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $tag = $env:TAG -replace '^v', ''
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $pkg) { Write-Error "Tag '$tag' does not match package.json version '$pkg'"; exit 1 }
+          Write-Host "Releasing v$pkg"
+
+      - name: Build
+        run: npm run build
+
+      - name: Node tests
+        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs
+
+      - name: Install Pester 5
+        shell: pwsh
+        run: Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Pester tests
+        shell: pwsh
+        run: Invoke-Pester -Path test -CI
+
+      - name: Pack .mcpb
+        run: npm run pack
+
+      - name: Compute SHA-256
+        shell: pwsh
+        run: |
+          $mcpb = Get-ChildItem -Filter *.mcpb | Select-Object -First 1
+          if (-not $mcpb) { Write-Error "no .mcpb produced"; exit 1 }
+          $hash = (Get-FileHash -LiteralPath $mcpb.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($mcpb.Name)" | Out-File -FilePath "$($mcpb.Name).sha256" -Encoding ascii
+          Write-Host "$hash  $($mcpb.Name)"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $assets = @((Get-ChildItem -Filter *.mcpb).FullName, (Get-ChildItem -Filter *.sha256).FullName)
+          gh release create $env:TAG $assets --title $env:TAG --generate-notes

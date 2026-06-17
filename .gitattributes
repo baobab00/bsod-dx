@@ -1,0 +1,10 @@
+# Normalize text to LF in the repo; check out native on each OS.
+* text=auto
+
+# Binary artifacts — never normalize.
+*.png binary
+*.ico binary
+*.mcpb binary
+*.evtx binary
+*.dmp binary
+*.nfo binary
