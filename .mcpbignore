@@ -1,0 +1,30 @@
+# Only dist/ (+ runtime node_modules, manifest.json, package.json, icon.png,
+# README.md, LICENSE) is needed at runtime. Everything below is source, build
+# tooling, tests, or dev docs and must not ship in the .mcpb.
+.git/
+.github/
+src/
+test/
+scripts/
+schemas/
+docs/
+*.ts
+tsconfig.json
+.gitignore
+.gitattributes
+.npmignore
+.mcpbignore
+CHANGELOG.md
+CONTRIBUTING.md
+SECURITY.md
+*.log
+*.tmp
+*.mcpb
+
+# Dev dependencies are also removed via `npm prune --omit=dev` before packing in
+# CI/release; these patterns slim a local `npm run pack` too.
+node_modules/typescript/
+node_modules/tsx/
+node_modules/zod-to-json-schema/
+node_modules/@types/
+node_modules/.bin/

@@ -112,6 +112,19 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 - redaction: `build_support_bundle`은 기본적으로 텍스트 요약의 PII(PC명, 계정, 도메인, IP, email, MAC, 사용자 경로)를 마스킹하고 redaction 리포트를 함께 만듭니다. 머신 시리얼/UUID는 텍스트 요약에는 없지만 바이너리(`.nfo`/`.evtx`/`.dmp`)에는 들어 있고 이들은 마스킹할 수 없으므로, 번들의 누출 매니페스트가 파일별로 무엇이 노출되는지 SHA-256과 함께 명시합니다. staging 폴더는 성공·실패 모든 경로에서 `finally`로 정리합니다.
 - 보안 비활성화 금지: HVCI, VBS, Secure Boot 끄기, bcdedit 보안 변경, Driver Verifier, BIOS 플래시 등을 해결책으로 권고하지 않습니다. 불가피하게 언급할 때는 위험 경고와 함께 IT 경유로만 안내합니다.
 
+## 알려진 제약
+
+설계상·환경상 남는 한계입니다. 숨기지 않고 출력과 문서에 드러냅니다.
+
+- **`analyze_minidump`는 기본(무관리자) 배포에서 제한적입니다.** `C:\Windows\Minidump\*.dmp`가 관리자 전용이라, 권한이 없으면 모듈/스택 분석 대신 typed `status`(`unavailable_no_admin` / `unavailable_no_debugger` / `header_only` / `no_dump` / `analyzed_full`)와 권한 상승 복사 가이드(`suggestions`)를 반환합니다. BugCheck 코드/파라미터는 `collect_crash_evidence`가 이벤트 1001에서 무권한으로 제공하므로, 모듈/스택 detail이 없을 뿐 진단이 막히지는 않습니다. 깊은 덤프 분석을 무권한에서 가능케 하려면 별도의 명시적 권한 상승 컴패니언이 필요하며, 이는 의도적으로 보류된 범위입니다.
+- **결정론 신호의 임계값은 보정된 측정이 아니라 휴리스틱입니다.** `hardware_indicator`의 high≥4, WHEA 볼륨 임계(기간 정규화), 15분 상관 창 등은 레이블된 크래시 데이터셋이 없어 절대값이 검증되지 않았습니다. 대신 `confidence`(서버 계산 상한), `evidence_basis`(점수 근거), `caveats`, 그리고 크래시 게이팅으로 과신을 억제합니다. 신호는 사전확률(prior)로 읽고 항상 원증거와 함께 해석해야 합니다.
+- **세션 내 `collect_crash_evidence` 출력은 redaction되지 않습니다.** 분석에 필요하므로 PC명·보드·드라이버명·수집 에러 메시지가 호스트 LLM(및 트랜스크립트)으로 원문 전달됩니다. `decode_whea`/`analyze_minidump`/`drill_down`은 선택적 `redact`를 지원하고, 외부 전달은 `build_support_bundle`(텍스트 요약 redaction + 바이너리 누출 매니페스트)을 사용합니다.
+
+## 테스트와 배포
+
+- 테스트: 결정론 엔진 단위 테스트(node — signals/redact/util)와 **서버 스모크 테스트**(`dist/index.js`를 stdio로 띄워 도구/프롬프트/리소스 등록 검증), CPER 디코더 골든 바이트 픽스처(Pester). CI는 windows-latest에서 typecheck → build → node → Pester → `.mcpb` pack을 게이트합니다.
+- 배포: `v*` 태그를 밀면 release 워크플로가 빌드·테스트 후 **devDependency를 prune해 lean `.mcpb`**(약 2MB대)를 만들고, 버전이 박힌 파일명과 SHA-256 체크섬으로 GitHub Release를 발행합니다. 런타임에는 `dist/` + 런타임 `node_modules` + `manifest.json` + `package.json` + `icon.png`만 필요하며, `src/`·`test/`·dev 도구는 `.mcpbignore`로 제외됩니다.
+
 ## 저장소 구조
 
 ```
@@ -125,7 +138,9 @@ src/
 test/                     # 결정론 엔진 테스트(node) + golden CPER 픽스처(Cper.Tests.ps1, Pester)
 schemas/                  # 도구 입력 JSON Schema export (npm run schemas)
 scripts/                  # copy-assets, sync-version, export-schemas, make-icon
-.github/workflows/ci.yml  # windows-latest: typecheck/build/node/pester/pack
+.github/workflows/        # ci.yml (PR/push 게이트), release.yml (v* 태그 → Release)
+.github/dependabot.yml    # 주간 npm/actions 업데이트 (semver-major 무시)
+.mcpbignore               # .mcpb 번들에서 src/test/dev 도구 제외
 ```
 
 버전은 `package.json` 단일 소스입니다. 런타임은 `lib/version.ts`가 읽고, 빌드 시 `sync-version`이 `manifest.json`에 stamp하며, `collect.ps1`은 `-CollectorVersion` 인자로 받습니다.

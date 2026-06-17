@@ -32,8 +32,8 @@ jobs:
       - name: Build (compile + copy assets + stamp version)
         run: npm run build
 
-      - name: Node tests (signals / redact / util)
-        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs
+      - name: Node tests (signals / redact / util / server smoke)
+        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs test/server.test.mjs
 
       - name: Install Pester 5
         shell: pwsh
@@ -43,5 +43,8 @@ jobs:
         shell: pwsh
         run: Invoke-Pester -Path test -CI
 
-      - name: Pack .mcpb (validates manifest + icon)
-        run: npm run pack
+      - name: Prune dev dependencies (lean bundle)
+        run: npm prune --omit=dev
+
+      - name: Pack .mcpb (validates manifest + icon, lean bundle)
+        run: npx -y @anthropic-ai/mcpb pack

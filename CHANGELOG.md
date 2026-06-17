@@ -28,8 +28,23 @@ Initial release.
 ### Notes
 - Read-only, no-admin, no-network. Windows-only.
 - Shared CPER decoder (`Cper.ps1`); GUID map driven by the shipped resource table.
-- Golden CPER Pester fixtures + node tests; CI on `windows-latest`; tag-driven
-  Release workflow that attaches a checksummed `.mcpb`.
+- Verified the memory CPER PhysicalAddress offset (+0x10, not the ErrorStatus at
+  +0x08) and crash-gated indicators with golden CPER Pester fixtures + node tests.
+- Server smoke test boots `dist/index.js` over stdio and asserts the registered
+  tools / prompt / resources.
+- Packaging: `@anthropic-ai/mcpb`; lean `.mcpb` (~2 MB) — devDependencies pruned
+  and `src/`, `test/`, dev tooling excluded via `.mcpbignore`.
+- CI on `windows-latest` (typecheck/build/node/Pester/pack); tag-driven Release
+  workflow attaches a version-named, SHA-256-checksummed `.mcpb`. Dependabot runs
+  weekly (semver-major bumps ignored).
+
+### Known limitations
+- `analyze_minidump` is limited without admin (minidumps are admin-only); it
+  returns a typed `status` + guidance rather than failing.
+- Deterministic signal thresholds are heuristics, tempered by a server-computed
+  `confidence` / `evidence_basis` / `caveats`.
+- `collect_crash_evidence` output is not redacted in-session (analysis needs it);
+  use `build_support_bundle` for external handoff.
 
 [Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/baobab00/bsod-dx/releases/tag/v0.1.0

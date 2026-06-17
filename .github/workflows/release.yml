@@ -40,7 +40,7 @@ jobs:
         run: npm run build
 
       - name: Node tests
-        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs
+        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs test/server.test.mjs
 
       - name: Install Pester 5
         shell: pwsh
@@ -50,17 +50,25 @@ jobs:
         shell: pwsh
         run: Invoke-Pester -Path test -CI
 
-      - name: Pack .mcpb
-        run: npm run pack
+      - name: Prune dev dependencies (lean bundle)
+        run: npm prune --omit=dev
 
-      - name: Compute SHA-256
+      - name: Pack .mcpb
+        run: npx -y @anthropic-ai/mcpb pack
+
+      - name: Name asset with version + compute SHA-256
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           $mcpb = Get-ChildItem -Filter *.mcpb | Select-Object -First 1
           if (-not $mcpb) { Write-Error "no .mcpb produced"; exit 1 }
-          $hash = (Get-FileHash -LiteralPath $mcpb.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($mcpb.Name)" | Out-File -FilePath "$($mcpb.Name).sha256" -Encoding ascii
-          Write-Host "$hash  $($mcpb.Name)"
+          $ver = $env:TAG -replace '^v', ''
+          $versioned = "bsod-dx-$ver.mcpb"
+          if ($mcpb.Name -ne $versioned) { Rename-Item -LiteralPath $mcpb.FullName -NewName $versioned }
+          $hash = (Get-FileHash -LiteralPath $versioned -Algorithm SHA256).Hash.ToLower()
+          "$hash  $versioned" | Out-File -FilePath "$versioned.sha256" -Encoding ascii
+          Write-Host "$hash  $versioned"
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -68,5 +76,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          $assets = @((Get-ChildItem -Filter *.mcpb).FullName, (Get-ChildItem -Filter *.sha256).FullName)
+          $ver = $env:TAG -replace '^v', ''
+          $assets = @("bsod-dx-$ver.mcpb", "bsod-dx-$ver.mcpb.sha256")
           gh release create $env:TAG $assets --title $env:TAG --generate-notes
