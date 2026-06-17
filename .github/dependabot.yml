@@ -8,8 +8,16 @@ updates:
     groups:
       dev-dependencies:
         dependency-type: development
+    # Major bumps (e.g. zod 3->4, typescript 5->6) are breaking and need a
+    # deliberate migration — keep them out of automated PRs. Minor/patch flow.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
