@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🟦 BSOD-DX
+# BSOD-DX
 
 **Windows 블루스크린·하드웨어 오류를 관리자 권한 없이, 네트워크 없이 진단하는 로컬 MCP 서버**
 
@@ -9,55 +9,49 @@
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D7)
 ![MCP](https://img.shields.io/badge/MCP-server-6E56CF)
 
-Claude Desktop / Claude Code에 붙여 **`/bsod-triage` 한 번**으로 수집 → 분석 → 구조적 리포트.
+MCP 호환 클라이언트에 연결해 대화형으로 수집 → 분석 → 구조적 리포트를 얻습니다.
 
 </div>
 
 ---
 
-BSOD가 나면 어떤 로그를 어떻게 봐야 할지 막막합니다. **BSOD-DX**는 관리자 권한 없이 안전하게 모을 수 있는 크래시 증거 — BugCheck 코드, WHEA 하드웨어 오류, 부팅 타임라인, 미니덤프, 메모리 진단, 디스크 헬스 — 를 한 번에 수집·정규화하고, **환각을 막기 위해 핵심 신호를 코드로 계산**합니다.
+Windows에서 블루스크린이 발생하면 어떤 로그를 어떤 순서로 봐야 할지 판단하기 어렵습니다. BSOD-DX는 관리자 권한 없이 안전하게 수집할 수 있는 크래시 증거 — BugCheck 코드, WHEA 하드웨어 오류, 부팅 타임라인, 미니덤프, 메모리 진단, 디스크 헬스 — 를 모아 정규화하고, 환각을 막기 위해 핵심 신호를 코드로 계산합니다.
 
-서버는 직접 추론하지 않습니다. 사실만 모아 정리하고, 원인 분류와 리포트 작문은 호스트 LLM이 내장 playbook과 lookup 자료를 근거로 수행합니다.
+서버는 직접 추론하지 않습니다. 사실을 수집·정리하고, 원인 분류와 리포트 작성은 호스트 LLM이 내장 playbook과 lookup 자료를 근거로 수행합니다.
 
-## ✨ 핵심 특징
+## 핵심 특징
 
-- **부품 단위 특정** — WHEA CPER를 디코딩해 고장 부품을 CPU 캐시 / 메모리 / PCIe까지 좁힙니다. 수집 기간 내 **전(全) 레코드를 집계**하므로 최근 일부에 휘둘리지 않습니다.
-- **결정론적 anti-hallucination** — 하드웨어·드라이버 지표, WHEA↔BSOD 시간 상관, **서버가 계산한 신뢰도(`confidence`)와 그 근거(`evidence_basis`)**를 모델 기억이 아니라 코드로 산출합니다. 크래시가 없는 머신에 거짓 지표를 만들지 않습니다.
-- **하드웨어 확증** — Windows 메모리 진단 결과(통과/오류)와 디스크 헬스(SMART)를 함께 수집합니다.
-- **안전 우선** — 읽기 전용 · 무관리자 · 무네트워크. 보안 기능(HVCI/VBS/Secure Boot) 비활성화를 권고하지 않습니다.
-- **안전한 핸드오프** — IT/지원팀 전달 번들은 PII redaction + **파일별 SHA-256·누출 매니페스트**, 그리고 실수 방지를 위한 **2단계 동의(dry-run)**.
+- **부품 단위 특정.** WHEA CPER를 디코딩해 고장 부품을 CPU 캐시·메모리·PCIe 수준까지 좁힙니다. 수집 기간 내 전체 레코드를 집계하므로 최근 일부 기록에 분류가 휘둘리지 않습니다.
+- **코드로 계산한 결정론적 신호.** 하드웨어·드라이버 지표, WHEA와 BSOD의 시간 상관, 서버가 산출한 신뢰도(`confidence`)와 그 근거(`evidence_basis`)를 모델의 기억이 아니라 코드로 계산합니다. 크래시가 없는 시스템에 거짓 지표를 만들지 않습니다.
+- **하드웨어 확증 보조.** Windows 메모리 진단 결과(통과/오류)와 디스크 헬스(SMART)를 함께 수집해 하드웨어 가설을 뒷받침하거나 약화합니다.
+- **안전 기본값.** 읽기 전용·무관리자·무네트워크로 동작하며, 보안 기능(HVCI/VBS/Secure Boot) 비활성화를 권고하지 않습니다.
+- **안전한 외부 전달.** 지원팀 전달용 번들은 PII를 마스킹하고 파일별 SHA-256과 누출 항목 목록을 동봉하며, 실수를 막기 위해 미리보기(dry-run)를 먼저 거칩니다.
 
-## 🔍 작동 방식
+## 작동 방식
 
 ```mermaid
 flowchart TD
-    U([사용자]) -->|/bsod-triage| H[Claude Desktop / Code<br/>호스트 LLM · 분석 주체]
+    U([사용자]) -->|/bsod-triage| H[MCP 클라이언트<br/>호스트 LLM · 분석 주체]
     H <-->|MCP · stdio| S[bsod-dx 서버<br/>Node / TypeScript]
     S -->|자식 프로세스| P[PowerShell 수집기]
     P --> E[(이벤트 로그 · WMI/CIM<br/>레지스트리 · Minidump)]
     S -.->|결정론 신호 + lookup 리소스| H
 ```
 
-서버는 **수집·디코딩·정규화·결정론 신호 계산**만 합니다. 추론과 리포트 작문은 호스트 LLM이 맡습니다.
+서버는 수집·디코딩·정규화와 결정론 신호 계산을 담당하고, 추론과 리포트 작성은 호스트 LLM이 맡습니다.
 
-## 🚀 설치
+## 설치
 
-<details open>
-<summary><b>Claude Desktop</b> — 원클릭 <code>.mcpb</code></summary>
+BSOD-DX는 표준 MCP(stdio) 서버입니다. MCP를 지원하는 클라이언트라면 연결할 수 있으며, 아래는 대표적인 방법입니다. 어느 경우든 진단 대상은 Windows여야 합니다.
 
-[Releases](https://github.com/baobab00/bsod-dx/releases)에서 `bsod-dx-X.Y.Z.mcpb`를 받아 더블클릭하면 설치됩니다. (SHA-256 체크섬이 함께 제공됩니다.)
-
-직접 빌드하려면:
+**Claude Desktop** — [Releases](https://github.com/baobab00/bsod-dx/releases)에서 `bsod-dx-X.Y.Z.mcpb`를 받아 더블클릭하면 설치됩니다(SHA-256 체크섬 제공). 직접 빌드하려면:
 
 ```bash
 npm install
-npm run pack      # bsod-dx.mcpb 생성 → 더블클릭
+npm run pack      # bsod-dx.mcpb 생성
 ```
 
-</details>
-
-<details>
-<summary><b>Claude Code</b> — <code>claude mcp add</code></summary>
+**Claude Code** — 빌드 후 절대 경로로 등록합니다.
 
 ```bash
 npm install
@@ -65,38 +59,44 @@ npm run build
 claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 ```
 
-</details>
+**기타 MCP 클라이언트** — 빌드 후, 클라이언트의 MCP 서버 설정에 stdio 실행 명령을 등록합니다.
 
-## 🧰 도구
+```jsonc
+{ "command": "node", "args": ["<절대경로>/dist/index.js"] }
+```
+
+`.mcpb` 번들과 `claude mcp add`는 Claude용 편의 수단이고, 그 외 클라이언트는 위와 같이 stdio 명령으로 직접 연결합니다. 도구·리소스·프롬프트는 모든 클라이언트에서 동일하게 노출됩니다.
+
+## 도구
 
 | 도구 | 언제 호출하나 | 무엇을 반환하나 |
 |---|---|---|
 | `collect_crash_evidence` | 진단을 시작할 때 가장 먼저 | 정규화 요약(환경, BugCheck 분포, WHEA 요약 + 부품 분포, 요약 타임라인, 변경점, 무결성, 메모리 진단, 디스크 헬스, 결정론 신호 + 신뢰도) |
 | `decode_whea` | `whea.total > 0`일 때 | CPER 디코딩(severity, section 유형, 메모리 물리주소) + `component_distribution` |
-| `analyze_minidump` | 범인 모듈/드라이버를 특정할 때 | typed `status` + 안내. 디버거가 있으면 `!analyze -v`, 없으면 헤더 BugCheck. `all=true`면 여러 덤프의 재발 범인 집계 |
-| `build_support_bundle` | IT/지원팀에 증거를 넘길 때 | `dry_run=true`(기본)는 포함 항목·누출 프로필 미리보기, `dry_run=false`로 zip 생성(파일별 SHA-256·누출 매니페스트 동봉) |
+| `analyze_minidump` | 범인 모듈·드라이버를 특정할 때 | 상태값(`status`)과 안내. 디버거가 있으면 `!analyze -v` 요약, 없으면 헤더 BugCheck. `all=true`면 여러 덤프의 재발 범인 집계 |
+| `build_support_bundle` | 지원팀에 증거를 넘길 때 | `dry_run=true`(기본)는 포함 항목·누출 프로필 미리보기, `dry_run=false`로 zip 생성(파일별 SHA-256·누출 목록 동봉) |
 | `drill_down` | 요약 너머 원본 레코드가 필요할 때 | 스트림별 원본 레코드(페이지 단위) |
 
-**리소스**: `playbook`(진단 방법론), `bugcheck-codes`(코드→이름·원인), `whea-section-guids`(CPER section GUID→부품). &nbsp;**프롬프트**: `bsod-triage`(→ `/bsod-triage`).
+**리소스**: `playbook`(진단 방법론), `bugcheck-codes`(코드 → 이름·원인), `whea-section-guids`(CPER section GUID → 부품). &nbsp;**프롬프트**: `bsod-triage`(클라이언트에서 `/bsod-triage`로 노출).
 
-## 🧭 사용법
+## 사용법
 
-`/bsod-triage`를 실행하면:
+`/bsod-triage`를 실행하면 다음 순서로 진행됩니다.
 
 1. `collect_crash_evidence`로 증거를 수집합니다.
 2. WHEA가 있으면 `decode_whea`, 최신 덤프가 있으면 `analyze_minidump`를 호출합니다.
-3. playbook·lookup 리소스를 근거로 의미를 해석합니다.
-4. **사실/추정을 분리**하고, 신뢰도·증거 인용·단계별 권고가 담긴 구조적 리포트를 **사용자 언어로** 작성합니다.
+3. playbook과 lookup 리소스를 근거로 의미를 해석합니다.
+4. 사실과 추정을 분리하고, 신뢰도·증거 인용·단계별 권고를 담은 구조적 리포트를 사용자 언어로 작성합니다.
 
-## ⚠️ 알려진 제약
+## 알려진 제약
 
-정직하게 밝힙니다. 자세한 배경은 [ARCHITECTURE.md](ARCHITECTURE.md#알려진-제약)를 참고하세요.
+설계상·환경상의 제약입니다. 배경은 [ARCHITECTURE.md](ARCHITECTURE.md#알려진-제약)를 참고하세요.
 
-- **`analyze_minidump`는 기본(무admin)에서 제한적입니다.** `C:\Windows\Minidump`가 관리자 전용이라, 권한이 없으면 모듈/스택 대신 typed `status`(`unavailable_no_admin` 등)와 권한 상승 복사 가이드를 반환합니다. BugCheck 코드 자체는 `collect_crash_evidence`가 무권한으로 제공합니다.
-- **신호 임계값은 휴리스틱입니다.** 레이블된 데이터셋이 없어 절대 컷오프는 미보정이며, `confidence`·`evidence_basis`·`caveats`·크래시 게이팅으로 과신을 억제합니다. 항상 증거 자체를 함께 보세요.
-- **세션 내 `collect_crash_evidence` 출력은 redaction되지 않습니다.** PC명·드라이버명 등이 호스트로 원문 전달됩니다(분석에 필요). 트랜스크립트를 공유한다면 외부 전달은 `build_support_bundle`(redaction + 누출 매니페스트)을 사용하세요.
+- **`analyze_minidump`는 관리자 권한이 없으면 제한적입니다.** `C:\Windows\Minidump`가 관리자 전용이라, 권한이 없으면 모듈·스택 분석 대신 상태값(`unavailable_no_admin` 등)과 권한 상승 복사 명령을 안내합니다. BugCheck 코드 자체는 `collect_crash_evidence`가 권한 없이 제공하므로 진단이 막히지는 않습니다.
+- **결정론 신호의 임계값은 휴리스틱입니다.** 레이블된 데이터셋이 없어 절대 기준은 보정되지 않았으며, `confidence`·`evidence_basis`·`caveats`와 크래시 게이팅으로 과신을 억제합니다. 지표는 참고용 사전확률로 보고 증거 자체와 함께 해석하는 것이 좋습니다.
+- **`collect_crash_evidence` 출력은 세션 내에서 마스킹되지 않습니다.** 분석에 필요하므로 PC명·드라이버명 등이 호스트로 그대로 전달됩니다. 외부 전달이 목적이라면 마스킹과 누출 목록을 제공하는 `build_support_bundle`을 사용하세요.
 
-## 🛠️ 개발
+## 개발
 
 ```bash
 npm install
@@ -109,12 +109,12 @@ npm run test:all     # node + Pester
 npm run schemas      # 도구 입력 스키마를 schemas/*.json 으로 export
 ```
 
-수집기는 PowerShell 자식 프로세스입니다(`pwsh` 7+ 우선, 없으면 `powershell.exe` 폴백). 모든 출력은 UTF-8 JSON으로 stdout에만 씁니다. CI는 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)(windows-latest)에서 typecheck·build·node·Pester·`.mcpb` pack을 게이트하고, `v*` 태그를 밀면 체크섬 붙은 `.mcpb`를 GitHub Release로 발행합니다. 기여 가이드는 [CONTRIBUTING.md](CONTRIBUTING.md).
+수집기는 PowerShell 자식 프로세스입니다(`pwsh` 7+ 우선, 없으면 `powershell.exe` 폴백). 모든 출력은 UTF-8 JSON으로 stdout에만 씁니다. CI는 [`ci.yml`](.github/workflows/ci.yml)(windows-latest)에서 typecheck·build·node·Pester·`.mcpb` pack을 검증하고, `v*` 태그를 푸시하면 체크섬을 동봉한 `.mcpb`를 GitHub Release로 발행합니다. 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
 
-## 🔒 안전·프라이버시
+## 안전·프라이버시
 
-읽기 전용·무관리자·무네트워크이며, 보안 기능 비활성화를 권고하지 않습니다. 크래시 자료에는 PII가 있으니 공유 전 `redact`/`dry_run`으로 확인하세요. 자세한 정책과 취약점 제보는 [SECURITY.md](SECURITY.md).
+읽기 전용·무관리자·무네트워크로 동작하며 보안 기능 비활성화를 권고하지 않습니다. 크래시 자료에는 PII가 포함될 수 있으니 공유 전에 `redact`/`dry_run`으로 내용을 확인하세요. 정책과 취약점 제보는 [SECURITY.md](SECURITY.md)를 참고하세요.
 
-## 🖥️ 플랫폼 · 라이선스
+## 플랫폼·라이선스
 
-Windows 전용입니다(비-Windows에서는 각 도구가 명확한 메시지로 거부). [MIT](LICENSE) © hnpark
+Windows 전용입니다(비-Windows에서는 각 도구가 명확한 메시지로 거부합니다). [MIT](LICENSE) © hnpark
