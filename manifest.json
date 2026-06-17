@@ -45,11 +45,5 @@
       "name": "drill_down",
       "description": "Return raw records for a single evidence stream (bugchecks/whea/timeline/drivers/hotfixes/codeintegrity)."
     }
-  ],
-  "prompts": [
-    {
-      "name": "bsod-triage",
-      "description": "Orchestrate collection + decoding + analysis and synthesize a structured BSOD diagnostic report."
-    }
   ]
 }
