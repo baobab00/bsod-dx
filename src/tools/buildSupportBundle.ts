@@ -8,7 +8,7 @@ import { psScript } from "../lib/paths.js";
 import { platformGuard } from "../lib/platform.js";
 import { runPowerShellJson } from "../lib/powershell.js";
 import { collectEvidence } from "./collectCrashEvidence.js";
-import { contextFromEnv, redactObject, type RedactionReport } from "../lib/redact.js";
+import { contextFromEnv, redactObject, verifyNoLeak, type RedactionReport } from "../lib/redact.js";
 import { jsonError, jsonResult, toArray } from "../lib/util.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
@@ -71,6 +71,9 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
     const { value, report } = redactObject(outcome.evidence, ctx);
     summaryObj = value;
     redaction = report;
+    // Self-check the redacted summary before it can be shared: confirm no known local
+    // identifier or raw PII pattern survived. A failure flags the bundle for review.
+    redaction.leak_check = verifyNoLeak(value, ctx);
   } else {
     redaction = {
       redacted: false,
@@ -84,19 +87,25 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
   // redaction summary, WITHOUT writing or zipping anything. Call dry_run=false
   // to actually build.
   if (args.dry_run) {
+    const dryLeaked = redaction.leak_check ? !redaction.leak_check.ok : false;
     return jsonResult({
       ok: true,
       dry_run: true,
+      needs_review: dryLeaked,
       plan: {
         would_include: DRY_RUN_PLAN,
         memory_dump_included: args.include_memory_dump,
         redaction,
       },
       warning:
+        (dryLeaked
+          ? `REDACTION SELF-CHECK FAILED — possible residual PII (${redaction.leak_check?.leaks.join("; ")}); fix before building. `
+          : "") +
         "DRY RUN — nothing was written. Binary artifacts (.evtx, .dmp, .nfo) " +
-        "cannot be PII-masked. Review the leak profile above, then call again " +
-        "with dry_run=false to create the .zip (a per-file SHA-256 + leak " +
-        "manifest is included in the bundle).",
+        "cannot be PII-masked, and the text summary may still carry free-text " +
+        "identifiers the masker cannot catch (peer hostnames, other accounts, " +
+        "GUIDs) — review redaction.note. Call again with dry_run=false to create " +
+        "the .zip (a per-file SHA-256 + leak manifest is included).",
     });
   }
 
@@ -190,10 +199,14 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
   // If the PowerShell manifest could not fully verify the bundle (a hash failed
   // or some artifact had an unknown leak profile), lead the warning with an
   // explicit do-not-share-yet notice so the gap is not buried.
-  const reviewPrefix = result.needs_review
-    ? "BUNDLE NOT FULLY VERIFIED — the manifest flagged missing checksums or " +
-      "unknown leak profiles (see bundle_manifest.json.problems); review before sharing. "
-    : "";
+  const leaked = redaction.leak_check ? !redaction.leak_check.ok : false;
+  const needsReview = Boolean(result.needs_review) || leaked;
+  const reviewPrefix = leaked
+    ? `REDACTION SELF-CHECK FAILED — possible residual PII (${redaction.leak_check?.leaks.join("; ")}); DO NOT SHARE until reviewed. `
+    : result.needs_review
+      ? "BUNDLE NOT FULLY VERIFIED — the manifest flagged missing checksums or " +
+        "unknown leak profiles (see bundle_manifest.json.problems); review before sharing. "
+      : "";
   return jsonResult({
     ok: result.ok,
     zip_path: result.zip_path,
@@ -202,7 +215,7 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
     skipped: toArray(result.skipped),
     manifest: toArray(result.manifest),
     integrity_verified: result.integrity_verified ?? null,
-    needs_review: result.needs_review ?? null,
+    needs_review: needsReview,
     staging_cleaned: stagingCleaned,
     staging_dir: stagingCleaned ? null : stagingDir,
     redaction,

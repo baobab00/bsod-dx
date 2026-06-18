@@ -10,6 +10,12 @@ Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool 
 removed; changes are additive or internal.
 
 ### Added
+- `build_support_bundle` self-checks the redacted summary (verifyNoLeak): if a known
+  local identifier or a raw email/IP/MAC/SID pattern survives, it forces `needs_review`
+  and a "DO NOT SHARE" warning (including in the dry-run plan). Windows SIDs are now
+  masked in redaction. The check is honestly scoped — it cannot certify free-text
+  serials, GUIDs (kept for diagnostics), or peer hostnames/accounts, and the redaction
+  note + bundle warning say so, so a passing check is not mistaken for a sharing clearance.
 - DATA-FLOW.md documenting the source→stdio data path, and `test/no-network.test.mjs`
   which statically asserts the "no network" guarantee: no network imports/`fetch`/
   `WebSocket` in `src/`, no `Invoke-WebRequest`/`Net.WebClient`/`curl`/`wget`/etc. in the

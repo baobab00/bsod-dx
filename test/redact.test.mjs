@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { redactObject, redactToolResult } from "../dist/lib/redact.js";
+import { redactObject, redactToolResult, verifyNoLeak } from "../dist/lib/redact.js";
 
 test("masks PII; leaves version numbers and GUIDs intact", () => {
   const ctx = { pcName: "HQ-DT-HNPARK", userName: "jdoe", domain: "CORP" };
@@ -196,6 +196,67 @@ test("PII non-appearance invariant: no seed identifier survives in the output", 
     "corp.example.com",
   ]) {
     assert.ok(!json.includes(leak), `leak survived redaction: ${leak}`);
+  }
+});
+
+test("masks Windows SIDs in free text but keeps diagnostic GUIDs", () => {
+  const { value } = redactObject(
+    { msg: "Faulting user S-1-5-21-3623811015-3361044348-30300820-1013 on host", guid: "9876ccad-47b4-4bdb-b65e-16f193c4f3db" },
+    {},
+  );
+  assert.ok(value.msg.includes("[REDACTED:sid]"), "SID should be masked");
+  assert.ok(!value.msg.includes("S-1-5-21-3623811015"));
+  assert.equal(value.guid, "9876ccad-47b4-4bdb-b65e-16f193c4f3db", "diagnostic GUID must be preserved");
+});
+
+// --- verifyNoLeak (post-redaction self-check) -------------------------------
+
+test("verifyNoLeak: passes on a properly redacted object", () => {
+  const ctx = { pcName: "HQ-DT-HNPARK", userName: "jdoe", domain: "CORP", dnsDomain: "corp.example.com" };
+  const { value } = redactObject(
+    { a: String.raw`C:\Users\jdoe\x`, b: "ping 10.0.0.5 from HQ-DT-HNPARK", c: "jane@corp.example.com", d: "nvlddmkm.sys" },
+    ctx,
+  );
+  const r = verifyNoLeak(value, ctx);
+  assert.equal(r.ok, true, `unexpected leaks: ${r.leaks.join(", ")}`);
+});
+
+test("verifyNoLeak: catches a surviving seed identifier", () => {
+  const ctx = { pcName: "HQ-DT-HNPARK", userName: "jdoe", domain: "CORP" };
+  const r = verifyNoLeak({ note: "machine HQ-DT-HNPARK is still named here" }, ctx); // intentionally NOT redacted
+  assert.equal(r.ok, false);
+  assert.ok(r.leaks.some((l) => l.includes("HQ-DT-HNPARK")));
+});
+
+test("verifyNoLeak: catches residual structural PII (raw email/IP/MAC/SID)", () => {
+  const r = verifyNoLeak({ a: "x@y.com", b: "10.20.30.40", c: "aa:bb:cc:dd:ee:ff", d: "S-1-5-21-1-2-3-1000" }, {});
+  assert.equal(r.ok, false);
+  assert.ok(r.leaks.some((l) => /email/i.test(l)));
+  assert.ok(r.leaks.some((l) => /IPv4/.test(l)));
+  assert.ok(r.leaks.some((l) => /MAC/.test(l)));
+  assert.ok(r.leaks.some((l) => /SID/.test(l)));
+});
+
+test("verifyNoLeak fuzz: redaction leaves no PII across randomized inputs (and keeps driver names)", () => {
+  // Deterministic PRNG so this is reproducible, not flaky.
+  let seed = 1234567;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const n = (max) => Math.floor(rnd() * max);
+  const ctx = { pcName: "HOSTBOX42", userName: "alice", domain: "ACME", dnsDomain: "ad.acme.example" };
+  for (let i = 0; i < 200; i++) {
+    const ip = `${1 + n(254)}.${n(256)}.${n(256)}.${1 + n(254)}`;
+    const obj = {
+      path: `C:\\Users\\alice\\f${i}.log`,
+      net: `${ip} via aa:bb:cc:${n(10)}${n(10)}:ee:ff`,
+      mail: `user${i}@ad.acme.example and bob@HOSTBOX42`,
+      unc: `\\\\HOSTBOX42\\Users\\alice\\share`,
+      pc: "HOSTBOX42 / ACME",
+      driver: "nvlddmkm.sys",
+    };
+    const { value } = redactObject(obj, ctx);
+    const r = verifyNoLeak(value, ctx);
+    assert.ok(r.ok, `iteration ${i} leaked: ${r.leaks.join(", ")} | ${JSON.stringify(value)}`);
+    assert.ok(JSON.stringify(value).includes("nvlddmkm.sys"), "diagnostic driver name must be preserved");
   }
 });
 

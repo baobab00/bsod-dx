@@ -19,6 +19,13 @@ export interface RedactionReport {
   categories: Record<string, number>;
   identifiers_masked: string[];
   note: string;
+  /** Result of a post-redaction self-check (verifyNoLeak), when run. */
+  leak_check?: LeakReport;
+}
+
+export interface LeakReport {
+  ok: boolean;
+  leaks: string[];
 }
 
 // Bounded quantifiers everywhere — unbounded `+` over a dot-containing class
@@ -47,6 +54,12 @@ const IPV6 =
 // MAC: colon/hyphen-separated (AA:BB:.. / AA-BB-..) and Cisco dotted (aabb.ccdd.eeff).
 const MAC = /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g;
 const MAC_DOTTED = /\b(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}\b/g;
+// Windows SID (S-1-<auth>-<sub>...). Distinctive enough to mask in free text (event/WER
+// prose embeds account SIDs) without colliding with diagnostic data. NOTE: GUIDs/UUIDs
+// are intentionally NOT masked — they identify drivers/components (diagnostic), and a
+// machine's SMBIOS UUID is indistinguishable by shape, so masking all GUIDs would
+// destroy diagnostic value. GUIDs are a documented residual the recipient must review.
+const SID = /\bS-1-(?:\d{1,10}-){1,14}\d{1,10}\b/g;
 const UNC = /\\\\[A-Za-z0-9._$-]+/g;
 // A single case-insensitive matcher for every "...\Users\<name>" / ".../Users/<name>"
 // form: drive-letter (C:\Users\), forward-slash (/Users/), volume-relative
@@ -131,6 +144,10 @@ function redactString(input: string, ctx: RedactionContext, counter: Counter): s
     counter.bump("mac");
     return "[REDACTED:mac]";
   });
+  out = out.replace(SID, () => {
+    counter.bump("sid");
+    return "[REDACTED:sid]";
+  });
   out = out.replace(IPV6, () => {
     counter.bump("ipv6");
     return "[REDACTED:ipv6]";
@@ -205,10 +222,13 @@ function buildReport(redacted: boolean, counter: Counter): RedactionReport {
     identifiers_masked: [...counter.identifiers],
     categories: counter.categories,
     note:
-      "Text fields were masked for PII (email, IP, MAC, UNC host, user paths, " +
-      "PC name, account, domain). Binary artifacts (.evtx, .dmp, .nfo) are NOT " +
-      "redactable and still contain internal identifiers — share only via a " +
-      "trusted IT/support channel.",
+      "Text fields were masked for PII (email, IP, MAC, UNC host, user paths, SID, " +
+      "PC name, account, domain). NOT masked (review before sharing): GUID/UUIDs " +
+      "(kept for diagnostics), peer hostnames, other users' accounts, and serials in " +
+      "free-text event/error prose — automatic masking covers known + structurally " +
+      "recognizable identifiers only. Binary artifacts (.evtx, .dmp, .nfo) are NOT " +
+      "redactable and still carry internal identifiers — share only via a trusted " +
+      "IT/support channel.",
   };
 }
 
@@ -240,6 +260,48 @@ export function withRedaction<T extends object>(
   redaction: RedactionReport | null,
 ): T | (T & { redaction_report: RedactionReport }) {
   return redaction ? { ...value, redaction_report: redaction } : value;
+}
+
+/**
+ * Post-redaction self-check used by build_support_bundle. It is a BOUNDED guard, not
+ * a clearance to share — `ok:true` means only "the checks below found nothing", NOT
+ * "no PII remains". It verifies:
+ *  1. None of the KNOWN local identifiers (pc name / account / domain / DNS domain),
+ *     at >=3 chars, survive as a substring. (<3-char identifiers are the redactor's
+ *     documented precision tradeoff and are not checked.)
+ *  2. No raw email / IPv4 / IPv6 / MAC / Windows SID pattern remains (mask tokens do
+ *     not match these, so a hit is genuine residue). The email/IP/MAC scan mostly
+ *     re-confirms the redactor on its own output; the SID scan adds genuinely new
+ *     coverage (the redactor only masks SIDs it sees as values, this catches prose).
+ * It CANNOT detect: arbitrary serials/product keys, GUID/UUIDs (kept for diagnostics),
+ * PEER hostnames, or OTHER users' accounts embedded in free-text event prose — the
+ * caller must still review the text summary before sharing.
+ */
+export function verifyNoLeak(value: unknown, ctx: RedactionContext): LeakReport {
+  const json = JSON.stringify(value) ?? "";
+  const hay = json.toLowerCase();
+  const leaks: string[] = [];
+  for (const [label, id] of [
+    ["pc_name", ctx.pcName],
+    ["account", ctx.userName],
+    ["domain", ctx.domain],
+    ["dns_domain", ctx.dnsDomain],
+  ] as const) {
+    if (id && id.length >= 3 && hay.includes(id.toLowerCase())) leaks.push(`${label} '${id}' survived`);
+  }
+  for (const [label, re] of [
+    ["email", EMAIL],
+    ["intranet email", EMAIL_INTRANET],
+    ["IPv4", IPV4],
+    ["IPv6", IPV6],
+    ["MAC", MAC],
+    ["dotted MAC", MAC_DOTTED],
+    ["SID", SID],
+  ] as const) {
+    re.lastIndex = 0; // these are global regexes; reset before each scan
+    if (re.test(json)) leaks.push(`residual ${label}`);
+  }
+  return { ok: leaks.length === 0, leaks };
 }
 
 /** Gather the local machine identifiers used to seed redaction. */
