@@ -97,4 +97,4 @@ npm run calibrate    # 신호 임계값 보정: 코퍼스 드리프트 점검 + 
 
 [MIT](LICENSE) © HAENAM PARK
 
-Windows 전용입니다(비-Windows에서는 각 도구가 명확한 메시지로 거부합니다). 크래시 자료에는 PII가 포함될 수 있으니 공유 전에 `dry_run`으로 확인하세요. 보안 취약점은 공개 이슈 대신 [GitHub Security Advisory](https://github.com/baobab00/bsod-dx/security/advisories/new)로 제보해주세요.
+Windows 전용입니다(비-Windows에서는 각 도구가 명확한 메시지로 거부합니다). 크래시 자료에는 PII가 포함될 수 있으니 공유 전에 `dry_run`으로 확인하세요.
