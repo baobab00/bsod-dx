@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Added two deterministic `derived_signals` notes so the host LLM cannot invent a verdict
+  from raw adjacent fields: (1) **CPU microcode** — states the running-vs-BIOS-baseline
+  relationship (`running >= baseline` means Windows already loaded it and no OS-level
+  microcode update is pending; a newer upstream revision is not knowable offline, so it is
+  never implied), instead of leaving two bare revision numbers that were misread as "a newer
+  microcode is available, apply it first"; (2) **WHEA `component_distribution`** — clarifies
+  that the counts are per-record presence (a record may carry several sections, so they can
+  sum beyond the classified-record count), so `cache:N, memory:N` is not read as two separate
+  faults; the binding classification is `component_classification` (e.g. `mixed`).
+
 ## [0.2.1] - 2026-06-18
 
 ### Fixed

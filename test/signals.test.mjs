@@ -25,6 +25,51 @@ test("hardware/cache golden case -> hardware high, strong WHEA-BSOD correlation,
   assert.ok(s.evidence_basis.length > 0, "should expose the counted evidence basis");
 });
 
+const minimalRaw = (over = {}) => ({
+  bugchecks: { total: 0, by_code: [], events: [] },
+  whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+  timeline: { boot_loop_detected: false },
+  changes: { recent_hotfixes: [], recent_drivers: [] },
+  integrity: { codeintegrity_events_by_id: [] },
+  collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+  _raw_bugcheck_times: [],
+  _raw_whea_times: [],
+  ...over,
+});
+
+test("microcode note: running >= BIOS baseline -> no pending update, never implies a newer one is available", () => {
+  const s = computeSignals(minimalRaw({ system_env: { microcode_current: "0xDE", microcode_bios: "0xD6" } }));
+  const mc = s.notes.find((n) => n.includes("microcode"));
+  assert.ok(mc, "should emit a microcode note");
+  assert.ok(mc.includes("no OS-level microcode update is pending"), "states no pending update");
+  assert.ok(!/available/i.test(mc), "must not imply a newer microcode is available");
+});
+
+test("microcode note: running OLDER than BIOS baseline -> flagged as unusual", () => {
+  const s = computeSignals(minimalRaw({ system_env: { microcode_current: "0xD6", microcode_bios: "0xDE" } }));
+  const mc = s.notes.find((n) => n.includes("microcode"));
+  assert.ok(mc && /OLDER/.test(mc), "should flag running older than the BIOS baseline");
+});
+
+test("WHEA component distribution: overlapping per-record counts are clarified, not read as two faults", () => {
+  const s = computeSignals(minimalRaw({
+    bugchecks: { total: 1, by_code: [{ code: "0x00020001", count: 1 }], events: [] },
+    whea: {
+      total: 333,
+      severity_summary: { corrected: 333, fatal: 0, recoverable: 0 },
+      by_day: [],
+      decoded_sample: [],
+      component_classification: "mixed",
+      component_distribution: { cpu_cache: 333, memory: 333 },
+      classified_records: 333,
+    },
+  }));
+  const cn = s.notes.find((n) => n.includes("WHEA CPER decode"));
+  assert.ok(cn, "should emit a component note");
+  assert.ok(cn.includes("mixed"), "classification should be surfaced");
+  assert.ok(/records containing each component/.test(cn), "should clarify the per-record overlap");
+});
+
 test("driver case -> driver high, hardware low, no WHEA, high confidence", () => {
   const s = computeSignals(load("driver.json"));
   assert.equal(s.whea_present, false);

@@ -366,13 +366,49 @@ export function computeSignals(
       const distStr = dist
         ? " [" + Object.entries(dist).map(([k, v]) => `${k}:${v}`).join(", ") + "]"
         : "";
-      notes.push(`WHEA CPER decode: ${comp}${distStr}`);
+      // component_distribution counts records CONTAINING each component (de-duped per
+      // record), not a partition: a record can carry several sections, so the values can
+      // sum beyond the classified-record count. Say so when they overlap, so the report
+      // does not read "N cache + N memory" as two separate faults; the deterministic
+      // classification is `comp` (e.g. "mixed"), not any single component.
+      const classified = whea?.classified_records;
+      let overlapNote = "";
+      if (dist && classified) {
+        const sum = Object.values(dist).reduce((a, b) => a + b, 0);
+        if (sum > classified) {
+          overlapNote = ` — these count records containing each component (a record may have several sections, so they sum beyond ${classified} classified records); the classification is "${comp}", not any single component`;
+        }
+      }
+      notes.push(`WHEA CPER decode: ${comp}${distStr}${overlapNote}`);
     }
     if (sev && sev.fatal > 0) {
       notes.push("Uncorrectable WHEA error present: strong hardware-failure signal");
     }
   } else {
     notes.push("No WHEA hardware-error records");
+  }
+
+  // CPU microcode: state the running-vs-BIOS-baseline relationship as a fact, so the host
+  // LLM cannot invent a "newer microcode is available, apply it first" verdict from two raw
+  // revision numbers. Windows loads its own microcode at boot, so running >= the BIOS
+  // baseline is normal and means no OS-level update is pending. Whether a newer revision
+  // exists upstream is NOT knowable offline — never imply one (that would need network data).
+  const mcCur = raw.system_env?.microcode_current;
+  const mcBios = raw.system_env?.microcode_bios;
+  if (mcCur && mcBios) {
+    const cur = Number(mcCur);
+    const bios = Number(mcBios);
+    if (Number.isFinite(cur) && Number.isFinite(bios)) {
+      if (cur >= bios) {
+        notes.push(
+          `CPU microcode: running ${mcCur} >= BIOS baseline ${mcBios} (Windows loads microcode at boot) — no OS-level microcode update is pending; whether a newer revision exists upstream is not knowable offline, so do not assume one`,
+        );
+      } else {
+        notes.push(
+          `CPU microcode: running ${mcCur} is OLDER than the BIOS baseline ${mcBios} — unusual; reapplying the BIOS/firmware microcode may be warranted`,
+        );
+      }
+    }
   }
 
   if (distinct >= 3) {
