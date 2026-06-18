@@ -506,6 +506,37 @@ $storage = [ordered]@{
   reliability_counters_available = $countersAvailable
 }
 
+# --- live recovery (non-fatal) -----------------------------------------------
+# Events the system survived WITHOUT a BSOD, which a fatal-bugcheck view misses:
+#   GPU TDR  -> Display 4101 (recovered) / 4102 (not recovered)
+#   LiveKernelReports -> non-fatal kernel mini-dumps (watchdog/TDR/etc.)
+$gpuTdr = @(Get-Events @{LogName = 'System'; ProviderName = 'Display'; Id = 4101, 4102; StartTime = $from } 'gpu-tdr')
+$tdrSorted = @($gpuTdr | Sort-Object TimeCreated)
+$tdrDrivers = New-Object System.Collections.Generic.HashSet[string]
+foreach ($e in $gpuTdr) {
+  # The driver name is the first inserted property (locale-independent), e.g. 'nvlddmkm'.
+  try { $d = "$($e.Properties[0].Value)".Trim() } catch { $d = '' }
+  if ($d -and $d.Length -le 64) { [void]$tdrDrivers.Add($d) }
+}
+$gpuTdrSummary = [ordered]@{
+  total         = $gpuTdr.Count
+  recovered     = @($gpuTdr | Where-Object { $_.Id -eq 4101 }).Count
+  not_recovered = @($gpuTdr | Where-Object { $_.Id -eq 4102 }).Count
+  first         = $(if ($tdrSorted.Count) { To-Iso $tdrSorted[0].TimeCreated } else { $null })
+  last          = $(if ($tdrSorted.Count) { To-Iso $tdrSorted[-1].TimeCreated } else { $null })
+  drivers       = @($tdrDrivers)
+}
+$lkr = @()
+if (Test-Path -LiteralPath 'C:\Windows\LiveKernelReports') {
+  try {
+    $lkr = @(Get-ChildItem 'C:\Windows\LiveKernelReports\*.dmp' -Recurse -ErrorAction Stop |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 25 | ForEach-Object {
+          [ordered]@{ category = (Split-Path (Split-Path $_.FullName -Parent) -Leaf); file = $_.Name; time = To-Iso $_.LastWriteTime }
+        })
+  } catch { Add-Skip 'live_kernel_reports' $_.Exception.Message }
+}
+$liveRecovery = [ordered]@{ gpu_tdr = $gpuTdrSummary; live_kernel_reports = @($lkr) }
+
 # --- assemble ----------------------------------------------------------------
 $result = [ordered]@{
   system_env          = $sysEnv
@@ -516,6 +547,7 @@ $result = [ordered]@{
   integrity           = $integrity
   memory_diagnostics  = $memDiag
   storage             = $storage
+  live_recovery       = $liveRecovery
   collection_meta     = [ordered]@{
     os_supported      = $true
     is_admin          = $isAdmin

@@ -10,6 +10,11 @@ Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool 
 removed; changes are additive or internal.
 
 ### Added
+- Non-fatal recovery collection (`live_recovery`): GPU TDR (Display events 4101/4102,
+  with the driver name) and LiveKernelReports dumps — events the system survived without
+  a BSOD, surfaced as notes (not scored).
+- Expanded the bugcheck lookup table from 44 to 54 codes (added 0x18, 0x2E, 0x4C, 0x5C,
+  0x77, 0x7B, 0xCA, 0xD8, 0x12B, 0xC000021A) for broader name/cause coverage.
 - Plain-text verdict card (`derived_signals.card`): a code-derived, human-first summary
   (leaning, confidence + ceiling, indicators, top facts, first caveat) to lead the report.
 - Bugcheck parameter decoder: parameter templates for common stop codes in the lookup

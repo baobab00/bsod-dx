@@ -40,7 +40,7 @@ System / Application 이벤트 로그, WMI/CIM, 레지스트리, Minidump
 
 | 도구 | 역할 |
 |---|---|
-| `collect_crash_evidence` | 정규화 요약 수집(환경, bugcheck 분포, WHEA 요약+`component_distribution`, 요약 타임라인, 변경점, 무결성, `memory_diagnostics`, `storage`, 결정론적 신호) |
+| `collect_crash_evidence` | 정규화 요약 수집(환경, bugcheck 분포, WHEA 요약+`component_distribution`, 요약 타임라인, 변경점, 무결성, `memory_diagnostics`, `storage`, `live_recovery`(GPU TDR/LiveKernelReports), 결정론적 신호+verdict 카드) |
 | `decode_whea` | WHEA CPER 레코드를 부품 단위로 디코딩 + `component_distribution`. 기본적으로 collect와 같은 시간창(`time_window_days=30`) |
 | `analyze_minidump` | 단일/배치(`all`). typed `status`(analyzed_full / header_only / unavailable_no_admin / unavailable_no_debugger / unavailable_timeout / no_dump, 단일은 잘못된 경로 시 invalid_dump_path) + `is_admin` + 복사 가이드 `suggestions`. 배치는 재발 모듈/bugcheck 집계 |
 | `build_support_bundle` | 2단계: `dry_run=true`(기본)는 계획+누출 프로필만, `dry_run=false`로 zip 생성. 번들에 파일별 SHA-256+누출 매니페스트(`bundle_manifest.json`)와 무결성 플래그(`integrity_verified`/`needs_review`) |
@@ -111,6 +111,7 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 
 - `memory_diagnostics`: Windows 메모리 진단 결과(이벤트 1101=정상, 1201=오류 발견)를 무권한으로 수집합니다. 통과/실패는 지속적 사실이므로 시간창에 제한하지 않습니다. "오류"는 확정적 DRAM 신호로 취급됩니다.
 - `storage`: `Get-PhysicalDisk`로 HealthStatus·MediaType를 무권한 수집하고, `include_admin_collectors=true`일 때 StorageReliabilityCounter(wear, 미정정 오류, 온도, 가동시간)를 추가로 읽습니다. 비정상 health/마모/미정정 오류는 디스크 의심 노트로 표면화됩니다.
+- `live_recovery`: **BSOD 없이 시스템이 살아남은 비치명 복구** 이벤트 — GPU TDR(Display 4101 복구/4102 미복구, 드라이버명 포함)과 LiveKernelReports 덤프(워치독/TDR 등). 치명 버그체크 관점이 놓치는 신호라 note로 표면화하되 지표는 올리지 않습니다(반복 TDR은 GPU 드라이버/하드웨어 단서).
 
 ## 안전 및 프라이버시 모델
 

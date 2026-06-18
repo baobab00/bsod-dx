@@ -405,6 +405,22 @@ export function computeSignals(
     );
   }
 
+  // Non-fatal recoveries (GPU TDR, LiveKernelReports): surfaced for the host, not
+  // scored — these are events the system survived, which a fatal-bugcheck view misses.
+  const tdr = raw.live_recovery?.gpu_tdr;
+  if (tdr && tdr.total > 0) {
+    const drv = tdr.drivers?.length ? ` (${tdr.drivers.slice(0, 3).join(", ")})` : "";
+    notes.push(
+      `GPU TDR: ${tdr.total} timeout-recovery event(s)${tdr.not_recovered ? `, ${tdr.not_recovered} not recovered` : ""}${drv} ` +
+        `— repeated TDRs point at the graphics driver or GPU (heat/power/overclock); these are non-fatal (no BSOD)`,
+    );
+  }
+  const lkr = raw.live_recovery?.live_kernel_reports ?? [];
+  if (lkr.length > 0) {
+    const cats = [...new Set(lkr.map((r) => r.category).filter(Boolean))].slice(0, 4).join(", ");
+    notes.push(`${lkr.length} LiveKernelReports dump(s) (non-fatal kernel recoveries${cats ? `: ${cats}` : ""})`);
+  }
+
   // Driver-change <-> crash-onset correlation (temporal only, NOT causal): did
   // crashes begin shortly AFTER a driver was changed?
   if (hasCrash && bsodTimes.length > 0) {

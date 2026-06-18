@@ -218,6 +218,31 @@ test("CodeIntegrity blocked images surface a note but do NOT change the indicato
   assert.ok(!without.notes.some((n) => n.includes("CodeIntegrity blocked")));
 });
 
+test("GPU TDR and LiveKernelReports surface notes but do NOT change indicators", () => {
+  const base = {
+    bugchecks: { total: 0, by_code: [], events: [] },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  };
+  const without = computeSignals(base);
+  const withTdr = computeSignals({
+    ...base,
+    live_recovery: {
+      gpu_tdr: { total: 3, recovered: 3, not_recovered: 0, first: null, last: null, drivers: ["nvlddmkm"] },
+      live_kernel_reports: [{ category: "WATCHDOG", file: "x.dmp", time: null }],
+    },
+  });
+  assert.equal(withTdr.hardware_indicator, without.hardware_indicator, "TDR must not move the hardware indicator");
+  assert.equal(withTdr.driver_indicator, without.driver_indicator);
+  assert.ok(withTdr.notes.some((n) => /GPU TDR: 3 timeout-recovery/.test(n) && n.includes("nvlddmkm")));
+  assert.ok(withTdr.notes.some((n) => /LiveKernelReports dump\(s\)/.test(n) && n.includes("WATCHDOG")));
+});
+
 test("verdict card: code-derived plain-text summary reflects the indicators", () => {
   const hw = computeSignals(load("hardware-cache.json"));
   assert.match(hw.card, /VERDICT.*HARDWARE-leaning.*confidence high/i);

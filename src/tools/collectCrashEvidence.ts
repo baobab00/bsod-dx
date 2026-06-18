@@ -11,7 +11,9 @@ import {
   type Changes,
   type CollectionMeta,
   type CrashEvidence,
+  type GpuTdrSummary,
   type Integrity,
+  type LiveRecovery,
   type MemoryDiagnostics,
   type RawCollection,
   type Storage,
@@ -87,6 +89,18 @@ export function normalizeRaw(rawIn: RawCollection): RawCollection {
 
   raw.storage = (raw.storage ?? { disks: [], reliability_counters_available: false }) as Storage;
   raw.storage.disks = toArray(raw.storage.disks);
+
+  raw.live_recovery = (raw.live_recovery ?? {}) as LiveRecovery;
+  raw.live_recovery.gpu_tdr = (raw.live_recovery.gpu_tdr ?? {
+    total: 0,
+    recovered: 0,
+    not_recovered: 0,
+    first: null,
+    last: null,
+    drivers: [],
+  }) as GpuTdrSummary;
+  raw.live_recovery.gpu_tdr.drivers = toArray(raw.live_recovery.gpu_tdr.drivers);
+  raw.live_recovery.live_kernel_reports = toArray(raw.live_recovery.live_kernel_reports);
 
   raw.collection_meta = (raw.collection_meta ?? {}) as CollectionMeta;
   raw.collection_meta.skipped = toArray(raw.collection_meta.skipped);
@@ -167,6 +181,7 @@ export async function collectEvidence(args: CollectArgs): Promise<CollectOutcome
     integrity: rest.integrity,
     memory_diagnostics: rest.memory_diagnostics,
     storage: rest.storage,
+    live_recovery: rest.live_recovery,
     derived_signals: signals,
     collection_meta: rest.collection_meta,
   };

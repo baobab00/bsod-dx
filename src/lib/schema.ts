@@ -361,6 +361,28 @@ export interface Integrity {
   blocked_images?: string[];
 }
 
+/** GPU Timeout Detection & Recovery (Display events 4101 recovered / 4102 not recovered). */
+export interface GpuTdrSummary {
+  total: number;
+  recovered: number;
+  not_recovered: number;
+  first: string | null;
+  last: string | null;
+  drivers: string[];
+}
+
+export interface LiveKernelReport {
+  category: string | null;
+  file: string | null;
+  time: string | null;
+}
+
+/** Non-fatal kernel recoveries the system survived WITHOUT a BSOD (a fatal bugcheck misses these). */
+export interface LiveRecovery {
+  gpu_tdr: GpuTdrSummary;
+  live_kernel_reports: LiveKernelReport[];
+}
+
 export interface MemoryDiagnostics {
   ran: boolean;
   last_result: "passed" | "errors" | "unknown";
@@ -448,6 +470,7 @@ export interface CrashEvidence {
   integrity: Integrity;
   memory_diagnostics: MemoryDiagnostics;
   storage: Storage;
+  live_recovery: LiveRecovery;
   derived_signals: DerivedSignals;
   collection_meta: CollectionMeta;
 }
