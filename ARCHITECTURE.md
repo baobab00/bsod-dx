@@ -89,6 +89,10 @@ System / Application 이벤트 로그, WMI/CIM, 레지스트리, Minidump
 
 WHEA severity 집계는 이벤트 Level이 아니라 권위 있는 CPER ErrorSeverity 필드를 기준으로 계산합니다. 따라서 corrected 오류가 fatal로 잘못 집계되어 하드웨어 고장을 거짓으로 단정하는 일을 방지합니다.
 
+### 신호 임계값 보정 (calibration)
+
+점수 임계값(지표 컷포인트, WHEA 볼륨/버스트, 상관 창, 지배 코드 비율 등)은 `signals.ts`의 **`DEFAULT_THRESHOLDS`로 중앙화**되어 있고 `computeSignals(raw, thresholds)`가 오버라이드를 받습니다. 라벨된 코퍼스(`test/corpus/cases.mjs`: 골든 픽스처 + 큐레이션 합성 케이스, 각 case의 기대 출력 포함), 회귀 테스트(`test/calibration.test.mjs` — 기본 임계값이 모든 케이스를 재현하는지 고정), 민감도 스윕(`npm run calibrate` — 각 임계값을 변화시키며 출력이 바뀌는 케이스 수 보고)으로 구성됩니다. **다만 코퍼스가 합성·소규모라 이는 "정확도"가 아니라 "설계 의도의 안정성"을 측정합니다** — 실제 임계값 보정에는 트리아지된 실 크래시 데이터가 필요합니다([calibration/README.md](calibration/README.md)).
+
 ## CPER 디코딩
 
 WHEA-Logger 이벤트의 RawData에서 UEFI Common Platform Error Record를 직접 파싱합니다. 디코더는 `collect.ps1`과 `decode-whea.ps1`이 공유하는 단일 모듈 `ps/Cper.ps1`에 있으며(복붙 제거), GUID→부품 맵은 `whea-section-guids.json`에서 런타임에 만듭니다(리소스가 단일 진실 소스, 누락 시 내장 폴백).
@@ -119,7 +123,7 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 설계상·환경상 남는 한계입니다. 숨기지 않고 출력과 문서에 드러냅니다.
 
 - **`analyze_minidump`는 기본(무관리자) 배포에서 제한적입니다.** `C:\Windows\Minidump\*.dmp`가 관리자 전용이라, 권한이 없으면 모듈/스택 분석 대신 typed `status`(`unavailable_no_admin` / `unavailable_no_debugger` / `unavailable_timeout` / `header_only` / `no_dump` / `analyzed_full`)와 권한 상승 복사 가이드(`suggestions`)를 반환합니다. BugCheck 코드/파라미터는 `collect_crash_evidence`가 이벤트 1001에서 무권한으로 제공하므로, 모듈/스택 detail이 없을 뿐 진단이 막히지는 않습니다. 깊은 덤프 분석을 무권한에서 가능케 하려면 별도의 명시적 권한 상승 컴패니언이 필요하며, 이는 의도적으로 보류된 범위입니다.
-- **결정론 신호의 임계값은 보정된 측정이 아니라 휴리스틱입니다.** `hardware_indicator`의 high≥4, WHEA 볼륨 임계(기간 정규화), 15분 상관 창 등은 레이블된 크래시 데이터셋이 없어 절대값이 검증되지 않았습니다. 대신 `confidence`(서버 계산 상한), `evidence_basis`(점수 근거), `caveats`, 그리고 크래시 게이팅으로 과신을 억제합니다. 신호는 사전확률(prior)로 읽고 항상 원증거와 함께 해석해야 합니다.
+- **결정론 신호의 임계값은 보정된 측정이 아니라 휴리스틱입니다.** `hardware_indicator`의 high≥4, WHEA 볼륨 임계(기간 정규화), 15분 상관 창 등은 레이블된 크래시 데이터셋이 없어 절대값이 검증되지 않았습니다. 대신 `confidence`(서버 계산 상한), `evidence_basis`(점수 근거), `caveats`, 그리고 크래시 게이팅으로 과신을 억제합니다. 신호는 사전확률(prior)로 읽고 항상 원증거와 함께 해석해야 합니다. 임계값은 이제 `DEFAULT_THRESHOLDS`로 중앙화·주입 가능하고 라벨 코퍼스 + `npm run calibrate` 민감도 스윕으로 변화를 추적하지만(위 "신호 임계값 보정"), 코퍼스가 합성·소규모인 동안에는 정확도가 아니라 의도 안정성 측정이며 실제 보정엔 트리아지된 실데이터가 필요합니다.
 - **세션 내 `collect_crash_evidence` 출력은 redaction되지 않습니다.** 분석에 필요하므로 PC명·보드·드라이버명·수집 에러 메시지가 호스트 LLM(및 트랜스크립트)으로 원문 전달됩니다. `decode_whea`/`analyze_minidump`/`drill_down`은 선택적 `redact`를 지원하고, 외부 전달은 `build_support_bundle`(텍스트 요약 redaction + 바이너리 누출 매니페스트)을 사용합니다.
 - **`confidence` 상한은 코드로 체크 가능하지만 하드 인터셉트는 아닙니다.** `validate_report` 도구가 초안 verdict를 새 수집으로 재도출한 상한과 비교해 초과분을 클램프하므로, 더 이상 "프롬프트 지시뿐"은 아닙니다. 다만 서버는 stdio 수집 전용이라 호스트의 최종 메시지를 볼 수 없어, validate_report를 호출하고 그 클램프를 적용하는 것은 여전히 호스트(또는 bsod-triage 프롬프트)의 책임입니다. 즉 갭이 "메커니즘 부재"에서 "호스트가 호출해야 함"으로 좁혀졌습니다.
 

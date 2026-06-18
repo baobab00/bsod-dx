@@ -16,6 +16,11 @@ removed; changes are additive or internal.
   least a medium matching indicator, down to the allowed value. Turns the
   confidence-ceiling rule from a prompt-only instruction into a callable guard (the
   bsod-triage prompt now calls it before finalizing).
+- Signal-threshold calibration apparatus: thresholds centralized in an injectable
+  `DEFAULT_THRESHOLDS`, a labeled corpus (`test/corpus/`), a living-spec regression
+  test, and `npm run calibrate` (drift check + threshold sensitivity sweep). Honestly
+  framed as a stability map over synthetic cases — not ground-truth accuracy — pending
+  real labeled crash data (see calibration/README.md).
 - `drill_down` gains `time_window_days` (0 = all history) so its time-based streams
   agree with the `collect_crash_evidence` / `decode_whea` window.
 - `build_support_bundle` reports `integrity_verified` / `needs_review` plus a

@@ -42,10 +42,45 @@ export const DRIVER_CODES = new Set<number>([
   0xea, // THREAD_STUCK_IN_DEVICE_DRIVER
 ]);
 
-const CORRELATION_WINDOW_MS = 15 * 60 * 1000; // WHEA burst counts if within 15 min before a BSOD
-const WHEA_VOLUME_HIGH = 50; // sustained corrected/recoverable count -> strong volume
-const WHEA_BURST_PER_DAY = 20; // a single-day burst is an acute signal even at lower totals
-const WHEA_MIN_FOR_COMPONENT = 5; // below this, a decoded component is too thin to score
+/**
+ * Tunable thresholds for the deterministic scoring. Centralized and injectable so a
+ * calibration sweep (scripts/calibrate.mjs) can vary them against a labeled corpus.
+ * The defaults are documented, UNVALIDATED heuristics (see ARCHITECTURE "Known
+ * limitations"); changing a default re-runs the corpus regression test.
+ */
+export interface SignalThresholds {
+  /** hardware_indicator score cut points: >= hwHighAt -> "high", >= hwMediumAt -> "medium". */
+  hwHighAt: number;
+  hwMediumAt: number;
+  /** driver_indicator score cut points. */
+  drvHighAt: number;
+  drvMediumAt: number;
+  /** actionable WHEA count (corrected+recoverable+fatal) that counts as sustained high volume. */
+  wheaVolumeHigh: number;
+  /** single-day WHEA count that counts as an acute burst. */
+  wheaBurstPerDay: number;
+  /** minimum actionable WHEA before a decoded component adds to the score. */
+  wheaMinForComponent: number;
+  /** window before a BSOD in which a WHEA error counts as preceding it. */
+  correlationWindowMs: number;
+  /** fraction of BSODs that must be WHEA-preceded (with >=2 of each) for 'strong'. */
+  correlationStrongFraction: number;
+  /** dominant-code share that flags a single driver as the concentrated culprit. */
+  dominantDriverShare: number;
+}
+
+export const DEFAULT_THRESHOLDS: SignalThresholds = {
+  hwHighAt: 4,
+  hwMediumAt: 2,
+  drvHighAt: 3,
+  drvMediumAt: 2,
+  wheaVolumeHigh: 50, // sustained corrected/recoverable count -> strong volume
+  wheaBurstPerDay: 20, // a single-day burst is an acute signal even at lower totals
+  wheaMinForComponent: 5, // below this, a decoded component is too thin to score
+  correlationWindowMs: 15 * 60 * 1000, // 15 min before a BSOD
+  correlationStrongFraction: 0.5,
+  dominantDriverShare: 0.6,
+};
 
 function parseTimes(times: string[] | undefined): number[] {
   if (!times) return [];
@@ -61,19 +96,21 @@ function parseTimes(times: string[] | undefined): number[] {
 function computeCorrelation(
   bsodTimes: number[],
   wheaTimes: number[],
+  windowMs: number,
+  strongFraction: number,
 ): { level: Correlation; hits: number; total: number } {
   if (bsodTimes.length === 0 || wheaTimes.length === 0) {
     return { level: "none", hits: 0, total: bsodTimes.length };
   }
   let hits = 0;
   for (const t of bsodTimes) {
-    const has = wheaTimes.some((w) => w <= t && w >= t - CORRELATION_WINDOW_MS);
+    const has = wheaTimes.some((w) => w <= t && w >= t - windowMs);
     if (has) hits++;
   }
   const fraction = hits / bsodTimes.length;
   // A ratio over a denominator of 1 is coincidence, not correlation: require at
   // least 2 BSODs AND 2 WHEA-preceded hits before calling a correlation 'strong'.
-  const strong = fraction >= 0.5 && bsodTimes.length >= 2 && hits >= 2;
+  const strong = fraction >= strongFraction && bsodTimes.length >= 2 && hits >= 2;
   const level: Correlation = strong ? "strong" : fraction > 0 ? "weak" : "none";
   return { level, hits, total: bsodTimes.length };
 }
@@ -88,7 +125,10 @@ function lower(ind: Indicator): Indicator {
   return ind === "high" ? "medium" : ind === "medium" ? "low" : "low";
 }
 
-export function computeSignals(raw: RawCollection): DerivedSignals {
+export function computeSignals(
+  raw: RawCollection,
+  thresholds: SignalThresholds = DEFAULT_THRESHOLDS,
+): DerivedSignals {
   const notes: string[] = [];
   const evidence_basis: string[] = [];
   const caveats: string[] = [];
@@ -114,7 +154,12 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
 
   const bsodTimes = parseTimes(raw._raw_bugcheck_times);
   const wheaTimes = parseTimes(raw._raw_whea_times);
-  const corr = computeCorrelation(bsodTimes, wheaTimes);
+  const corr = computeCorrelation(
+    bsodTimes,
+    wheaTimes,
+    thresholds.correlationWindowMs,
+    thresholds.correlationStrongFraction,
+  );
 
   // Categorize present codes.
   const presentNums = byCode
@@ -146,7 +191,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
   const rawMaxDaily = (whea?.by_day ?? []).reduce((m, d) => Math.max(m, d.count ?? 0), 0);
   const maxDaily = Math.min(rawMaxDaily, actionable);
   const perDay = actionable / windowDays;
-  const highVolume = actionable >= WHEA_VOLUME_HIGH || maxDaily >= WHEA_BURST_PER_DAY;
+  const highVolume = actionable >= thresholds.wheaVolumeHigh || maxDaily >= thresholds.wheaBurstPerDay;
 
   // --- Hardware score ---------------------------------------------------
   let hw = 0;
@@ -187,7 +232,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
   // enough WHEA volume that the classification is meaningful (a single corrected
   // error with a decoded component must not reach 'medium' on its own).
   const comp = whea?.component_classification;
-  if (comp && comp !== "unknown" && actionable >= WHEA_MIN_FOR_COMPONENT) {
+  if (comp && comp !== "unknown" && actionable >= thresholds.wheaMinForComponent) {
     hw += 1;
     evidence_basis.push(`decoded WHEA component=${comp} with sufficient volume (+1 hardware)`);
   }
@@ -202,7 +247,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
     );
   }
 
-  let hardware_indicator = indicatorFromScore(hw, 4, 2);
+  let hardware_indicator = indicatorFromScore(hw, thresholds.hwHighAt, thresholds.hwMediumAt);
   // Corrected-only WHEA (no uncorrectable/recoverable fault, no failed memtest, no
   // sustained volume/burst) must not reach hardware 'high' on correlation alone —
   // corrected errors are common on healthy CPUs. memDiagErrors (a definitive test
@@ -221,7 +266,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
 
   // --- Driver score -----------------------------------------------------
   let drv = 0;
-  if (dominantIsDriver && dominantShare >= 0.6 && distinct <= 2) {
+  if (dominantIsDriver && dominantShare >= thresholds.dominantDriverShare && distinct <= 2) {
     drv += 2;
     evidence_basis.push(
       `bugchecks concentrated on driver code ${dominant!.code} (${Math.round(dominantShare * 100)}%) (+2 driver)`,
@@ -241,7 +286,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
     evidence_basis.push(`crashes present with no WHEA hardware evidence (+1 driver)`);
   }
 
-  const driver_indicator = indicatorFromScore(drv, 3, 2);
+  const driver_indicator = indicatorFromScore(drv, thresholds.drvHighAt, thresholds.drvMediumAt);
 
   // --- Confidence (server-computed; the host may not raise it) -----------
   let confidence: Indicator;
@@ -255,7 +300,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
     confidence =
       (sev && sev.fatal > 0) || memDiagErrors || corr.level === "strong" ? "high" : "medium";
   } else if (drvHigh) {
-    confidence = dominantIsDriver && dominantShare >= 0.6 ? "high" : "medium";
+    confidence = dominantIsDriver && dominantShare >= thresholds.dominantDriverShare ? "high" : "medium";
   } else {
     confidence = hardware_indicator === "medium" || driver_indicator === "medium" ? "medium" : "low";
   }
@@ -331,7 +376,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
     const names = hardwareHits.map((c) => `${c.code} ${c.name}`.trim()).join(", ");
     notes.push(`Hardware-class bugcheck(s) found: ${names}`);
   }
-  if (dominantIsDriver && dominantShare >= 0.6) {
+  if (dominantIsDriver && dominantShare >= thresholds.dominantDriverShare) {
     notes.push(
       `Bugchecks concentrated on ${dominant!.code} ${dominant!.name} (${Math.round(dominantShare * 100)}%): suspect a specific driver`,
     );

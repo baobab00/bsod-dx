@@ -29,7 +29,8 @@
     "test": "npm run build && node scripts/run-tests.mjs",
     "test:ps": "pwsh -NoProfile -Command \"Invoke-Pester -Path test -CI\"",
     "test:all": "npm test && npm run test:ps",
-    "schemas": "npm run build && node scripts/export-schemas.mjs"
+    "schemas": "npm run build && node scripts/export-schemas.mjs",
+    "calibrate": "npm run build && node scripts/calibrate.mjs"
   },
   "keywords": [
     "mcp",
