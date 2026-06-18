@@ -1,18 +1,8 @@
-<div align="center">
-
 # BSOD-DX
 
-**Windows 블루스크린·하드웨어 오류를 관리자 권한 없이, 네트워크 없이 진단하는 로컬 MCP 서버**
+Windows 블루스크린·하드웨어 오류를 관리자 권한 없이, 네트워크 없이 진단하는 로컬 MCP 서버.
 
-[![CI](https://github.com/baobab00/bsod-dx/actions/workflows/ci.yml/badge.svg)](https://github.com/baobab00/bsod-dx/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D7)
-
-</div>
-
-> 블루스크린의 원인 파악은 보통 커널 지식을 요구합니다. BSOD-DX는 그 진단을, 데이터가 PC 밖으로 나가지 않는 채로 대화형으로 풀어냅니다. 서버는 사실을 모아 핵심 신호를 코드로 계산해(환각 방지) 호스트 LLM의 분석을 뒷받침합니다.
-
-Windows에서 블루스크린이 발생하면 어떤 로그를 어떤 순서로 봐야 할지 판단하기 어렵습니다. BSOD-DX는 관리자 권한 없이 안전하게 수집할 수 있는 크래시 증거(BugCheck 코드, WHEA 하드웨어 오류, 부팅 타임라인, 미니덤프, 메모리 진단, 디스크 헬스)를 모아 정규화합니다. 서버는 직접 추론하지 않으며, 원인 분류와 리포트 작성은 호스트 LLM이 내장 playbook과 lookup 자료를 근거로 수행합니다.
+Windows에서 블루스크린이 발생하면 어떤 로그를 어떤 순서로 봐야 할지 판단하기 어렵고, 보통 커널 지식이 필요합니다. BSOD-DX는 관리자 권한 없이 안전하게 수집할 수 있는 크래시 증거(BugCheck 코드, WHEA 하드웨어 오류, 부팅 타임라인, 미니덤프, 메모리 진단, 디스크 헬스)를 모아 정규화하고, 핵심 신호를 코드로 계산해(환각 방지) 호스트 LLM의 분석을 뒷받침합니다. 데이터는 PC 밖으로 나가지 않습니다. 서버는 직접 추론하지 않으며, 원인 분류와 리포트 작성은 호스트 LLM이 내장 playbook과 lookup 자료를 근거로 수행합니다.
 
 ## 핵심 특징
 
@@ -24,29 +14,20 @@ Windows에서 블루스크린이 발생하면 어떤 로그를 어떤 순서로 
 
 ## 작동 방식
 
-```mermaid
-flowchart TD
-    U([사용자]) -->|/bsod-triage| H[MCP 클라이언트<br/>호스트 LLM · 분석 주체]
-    H <-->|MCP · stdio| S[bsod-dx 서버<br/>Node / TypeScript]
-    S -->|자식 프로세스| P[PowerShell 수집기]
-    P --> E[(이벤트 로그 · WMI/CIM<br/>레지스트리 · Minidump)]
-    S -.->|결정론 신호 + lookup 리소스| H
-```
-
-서버는 수집·디코딩·정규화와 결정론 신호 계산을 담당하고, 추론과 리포트 작성은 호스트 LLM이 맡습니다.
+사용자가 `/bsod-triage`를 실행하면 MCP 클라이언트의 호스트 LLM이 분석을 주도합니다. bsod-dx 서버는 stdio로 연결되어 PowerShell 수집기를 자식 프로세스로 실행하고, 이벤트 로그·WMI/CIM·레지스트리·미니덤프에서 증거를 읽습니다. 서버는 수집·디코딩·정규화와 결정론 신호 계산을 담당하고, 추론과 리포트 작성은 호스트 LLM이 결정론 신호와 lookup 리소스를 근거로 수행합니다.
 
 ## 설치
 
 BSOD-DX는 표준 MCP(stdio) 서버입니다. MCP를 지원하는 클라이언트라면 연결할 수 있으며, 진단 대상은 Windows여야 합니다.
 
-**Claude Desktop.** [Releases](https://github.com/baobab00/bsod-dx/releases)에서 `bsod-dx-X.Y.Z.mcpb`를 받아 더블클릭하면 설치됩니다(SHA-256 체크섬 제공). 직접 빌드하려면:
+Claude Desktop에서는 [Releases](https://github.com/baobab00/bsod-dx/releases)에서 `bsod-dx-X.Y.Z.mcpb`를 받아 더블클릭하면 설치됩니다(SHA-256 체크섬 제공). 직접 빌드하려면:
 
 ```bash
 npm install
 npm run pack
 ```
 
-**Claude Code.** 빌드 후 절대 경로로 등록합니다.
+Claude Code에서는 빌드 후 절대 경로로 등록합니다.
 
 ```bash
 npm install
@@ -54,7 +35,7 @@ npm run build
 claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 ```
 
-**기타 MCP 클라이언트.** 빌드 후, 클라이언트의 MCP 서버 설정에 stdio 실행 명령을 등록합니다.
+기타 MCP 클라이언트는 빌드 후 클라이언트의 MCP 서버 설정에 stdio 실행 명령을 등록합니다.
 
 ```jsonc
 { "command": "node", "args": ["<절대경로>/dist/index.js"] }
@@ -73,7 +54,9 @@ claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 | `drill_down` | 요약 너머 원본 레코드가 필요할 때 | 스트림별 원본 레코드(페이지 단위) |
 | `validate_report` | 리포트를 확정하기 직전(마지막) | 초안 verdict(분류·신뢰도)를 새 수집으로 재도출한 결정론 신호와 대조해 `valid`·`violations`와 상한을 넘은 값의 클램프를 반환 |
 
-**리소스**: `playbook`(진단 방법론), `bugcheck-codes`(코드에서 이름·원인), `whea-section-guids`(CPER section GUID에서 부품). &nbsp;**프롬프트**: `bsod-triage`(클라이언트에서 `/bsod-triage`로 노출).
+리소스: `playbook`(진단 방법론), `bugcheck-codes`(코드에서 이름·원인), `whea-section-guids`(CPER section GUID에서 부품).
+
+프롬프트: `bsod-triage` — 클라이언트에서 `/bsod-triage`로 노출됩니다.
 
 ## 사용법
 
@@ -112,6 +95,6 @@ npm run calibrate    # 신호 임계값 보정: 코퍼스 드리프트 점검 + 
 
 ## 라이선스
 
-Windows 전용입니다(비-Windows에서는 각 도구가 명확한 메시지로 거부합니다). 크래시 자료에는 PII가 포함될 수 있으니 공유 전에 `redact`/`dry_run`으로 확인하세요. 보안 이슈는 공개 이슈 대신 [GitHub Security Advisory](https://github.com/baobab00/bsod-dx/security/advisories/new)로 제보해주세요.
+[MIT](LICENSE) © HAENAM PARK
 
-[MIT](LICENSE) © hnpark
+Windows 전용입니다(비-Windows에서는 각 도구가 명확한 메시지로 거부합니다). 크래시 자료에는 PII가 포함될 수 있으니 공유 전에 `dry_run`으로 확인하세요. 보안 취약점은 공개 이슈 대신 [GitHub Security Advisory](https://github.com/baobab00/bsod-dx/security/advisories/new)로 제보해주세요.

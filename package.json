@@ -41,7 +41,7 @@
     "whea",
     "diagnostics"
   ],
-  "author": "hnpark",
+  "author": "HAENAM PARK",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
