@@ -78,6 +78,39 @@ export function evaluateClaim(
       detail: `driver_indicator is '${signals.driver_indicator}'; a 'driver' verdict needs at least a medium driver indicator.`,
     });
     classification = "inconclusive";
+  } else if (
+    (claim.classification === "firmware" || claim.classification === "os") &&
+    (RANK[signals.hardware_indicator] >= RANK.medium || RANK[signals.driver_indicator] >= RANK.medium) &&
+    RANK[confidence] > RANK.low
+  ) {
+    // firmware/os have no deterministic indicator. That is fine when nothing else is
+    // strong — but when a hardware/driver indicator IS medium+, the evidence actively
+    // points at a codeable category, so a CONFIDENT firmware/os verdict is contradicted.
+    // Cap confidence to low (don't reclassify — the host may have out-of-band firmware
+    // evidence — but it cannot be confident over contradicting deterministic signals).
+    const points =
+      RANK[signals.hardware_indicator] >= RANK.medium
+        ? `hardware_indicator='${signals.hardware_indicator}'`
+        : `driver_indicator='${signals.driver_indicator}'`;
+    violations.push({
+      field: "confidence",
+      claimed: confidence,
+      allowed: "low",
+      detail: `A '${claim.classification}' verdict has no deterministic indicator, yet ${points} points at a codeable category — capped to low unless out-of-band firmware/OS evidence justifies it.`,
+    });
+    confidence = "low";
+  }
+
+  // A verdict clamped to 'inconclusive' cannot also be high-confidence (the surviving
+  // ceiling may have been earned by the OTHER, non-claimed indicator). Cap to medium.
+  if (classification === "inconclusive" && RANK[confidence] > RANK.medium) {
+    violations.push({
+      field: "confidence",
+      claimed: confidence,
+      allowed: "medium",
+      detail: "Classification was clamped to 'inconclusive'; confidence in an inconclusive verdict is capped at medium.",
+    });
+    confidence = "medium";
   }
 
   return { valid: violations.length === 0, violations, clamped: { classification, confidence } };

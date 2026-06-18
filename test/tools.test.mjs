@@ -128,6 +128,13 @@ test("normalizeRaw coerces single-object array fields and derives bugcheck total
   assert.equal(Array.isArray(out.whea.decoded_sample[0].sections), true);
 });
 
+test("normalizeRaw coerces a scalar integrity.blocked_images into an array", () => {
+  // PowerShell can emit a single-element collection as a bare string; the consumer
+  // (signals) calls .slice/.join and iterates it, so it must be an array.
+  const out = normalizeRaw({ integrity: { codeintegrity_events_by_id: [], blocked_images: "baddrv.sys" } });
+  assert.deepEqual(out.integrity.blocked_images, ["baddrv.sys"]);
+});
+
 // --- platformGuard: non-Windows refusal -------------------------------------
 test("platformGuard returns a structured refusal on a non-Windows platform", async () => {
   // platform.js caches `isWindows` at module load, so override process.platform
@@ -209,6 +216,23 @@ test("evaluateClaim: confidence and classification violations stack", () => {
   const r = evaluateClaim({ classification: "hardware", confidence: "high" }, sig({ confidence: "low", hardware_indicator: "low" }));
   assert.equal(r.violations.length, 2);
   assert.deepEqual(r.clamped, { classification: "inconclusive", confidence: "low" });
+});
+
+test("evaluateClaim: a confident firmware/os verdict contradicted by a high hardware/driver indicator is capped to low", () => {
+  const r = evaluateClaim({ classification: "firmware", confidence: "high" }, sig({ confidence: "high", hardware_indicator: "high", driver_indicator: "low" }));
+  assert.equal(r.valid, false);
+  assert.equal(r.clamped.classification, "firmware", "not reclassified — host may have out-of-band firmware evidence");
+  assert.equal(r.clamped.confidence, "low", "but cannot stay high-confidence over a contradicting hardware indicator");
+  // firmware/os with all-low indicators is still allowed (no contradiction):
+  assert.equal(evaluateClaim({ classification: "os", confidence: "low" }, sig({ hardware_indicator: "low", driver_indicator: "low" })).valid, true);
+});
+
+test("evaluateClaim: an inconclusive-clamped verdict cannot stay high-confidence", () => {
+  // hardware claimed, but hw=low so it clamps to inconclusive; the ceiling is high
+  // (earned by the driver indicator) — confidence must cap to medium, not stay high.
+  const r = evaluateClaim({ classification: "hardware", confidence: "high" }, sig({ confidence: "high", hardware_indicator: "low", driver_indicator: "high" }));
+  assert.equal(r.clamped.classification, "inconclusive");
+  assert.equal(r.clamped.confidence, "medium");
 });
 
 // --- decodeBugcheckParams (bugcheck parameter decoder) ----------------------

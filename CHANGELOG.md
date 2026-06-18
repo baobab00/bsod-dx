@@ -87,6 +87,17 @@ removed; changes are additive or internal.
   `_NT_SYMBOL_PATH`), spaced dump paths quoted correctly.
 
 ### Fixed
+- A final adversarial review of the above hardened several new features: `validate_report`
+  with `time_window_days: 0` now scans all history (collect.ps1 summary mode honored 0 = all,
+  matching drill-down/decode_whea — previously it scanned a zero-width window and spuriously
+  clamped valid verdicts); `blocked_images` no longer captures the benign loader process
+  (`.exe`), so a system loader is never surfaced as a suspect driver; the verdict card no
+  longer says "NOTHING TO DIAGNOSE" while naming suspects (non-fatal-only machines read as a
+  watch item); `validate_report` caps a confident firmware/os verdict that contradicts a
+  high hardware/driver indicator, and an inconclusive-clamped verdict cannot stay
+  high-confidence; suspect/onset wording no longer claims a driver "was changed" (it is the
+  driver's build date); `blocked_images` is array-normalized; LiveKernelReports enumeration
+  skips inaccessible subfolders instead of dropping all results.
 - `classifyRun` reports `OUTPUT_TOO_LARGE` even when an overflow kill leaves stdout empty;
   `bugchecks.events` is now instant-sorted like `by_code`.
 - PowerShell resilience: timeout/overflow always resolve (no hung pipe); the shell-probe

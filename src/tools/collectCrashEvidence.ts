@@ -78,6 +78,7 @@ export function normalizeRaw(rawIn: RawCollection): RawCollection {
 
   raw.integrity = (raw.integrity ?? { codeintegrity_events_by_id: [] }) as Integrity;
   raw.integrity.codeintegrity_events_by_id = toArray(raw.integrity.codeintegrity_events_by_id);
+  raw.integrity.blocked_images = toArray(raw.integrity.blocked_images);
 
   raw.memory_diagnostics = (raw.memory_diagnostics ?? {
     ran: false,

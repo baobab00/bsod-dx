@@ -262,13 +262,31 @@ test("suspect_drivers: cross-references no-admin signals and corroborates by nor
   assert.deepEqual([...nv.sources].sort(), ["codeintegrity_block", "gpu_tdr"]);
   // The recently-changed device that precedes the crash is a separate suspect.
   assert.ok(s.suspect_drivers.some((d) => d.name.includes("NVIDIA GeForce") && d.sources.includes("recent_change_before_crash")));
-  assert.match(s.card, /suspect drivers:/);
+  assert.match(s.card, /suspect drivers \(no-admin, not confirmed\):/);
   assert.ok(s.notes.some((n) => /Suspect driver\(s\) from no-admin/.test(n) && n.includes("corroborated")));
 });
 
 test("suspect_drivers: empty when no no-admin driver signals are present", () => {
   const s = computeSignals(load("clean.json"));
   assert.deepEqual(s.suspect_drivers, []);
+});
+
+test("non-fatal-only machine is a watch item, NOT 'nothing to diagnose' (no self-contradiction)", () => {
+  const s = computeSignals({
+    bugchecks: { total: 0, by_code: [], events: [] },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [], blocked_images: ["evilthing.sys"] },
+    live_recovery: { gpu_tdr: { total: 5, recovered: 4, not_recovered: 1, first: null, last: null, drivers: ["nvlddmkm"] }, live_kernel_reports: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  assert.match(s.card, /NON-FATAL ISSUES \(no BSOD\)/);
+  assert.ok(!/NOTHING TO DIAGNOSE/.test(s.card), "must not declare nothing to diagnose while naming suspects/TDR");
+  assert.ok(!s.caveats.some((c) => /nothing to diagnose/i.test(c)), "the 'nothing to diagnose' caveat must not fire");
+  assert.match(s.card, /suspect drivers \(no-admin, not confirmed\)/);
 });
 
 test("verdict card: code-derived plain-text summary reflects the indicators", () => {

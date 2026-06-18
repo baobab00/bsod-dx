@@ -152,6 +152,12 @@ export function computeSignals(
       ? raw.bugchecks.total
       : byCode.reduce((s, c) => s + (c.count ?? 0), 0);
   const hasCrash = totalBugchecks > 0 || distinct > 0;
+  // Non-fatal evidence the system survived (no BSOD): GPU TDR, LiveKernelReports, a
+  // CodeIntegrity block. These are not scored, but they mean "not nothing to diagnose".
+  const hasNonFatalRecovery =
+    (raw.live_recovery?.gpu_tdr?.total ?? 0) > 0 ||
+    (raw.live_recovery?.live_kernel_reports?.length ?? 0) > 0 ||
+    (raw.integrity?.blocked_images?.length ?? 0) > 0;
 
   const bsodTimes = parseTimes(raw._raw_bugcheck_times);
   const wheaTimes = parseTimes(raw._raw_whea_times);
@@ -330,7 +336,11 @@ export function computeSignals(
     );
   }
   if (!hasCrash && !wheaPresent) {
-    caveats.push("No crashes and no WHEA errors in the window; there is nothing to diagnose.");
+    caveats.push(
+      hasNonFatalRecovery
+        ? "No BSOD/bugcheck and no WHEA in the window, but non-fatal issues are present (GPU TDR / LiveKernelReports / a CodeIntegrity block) — see notes; treat as a watch item rather than a clean bill of health."
+        : "No crashes and no WHEA errors in the window; there is nothing to diagnose.",
+    );
   }
   // Indicator thresholds are unvalidated heuristics (no labeled dataset); when any
   // indicator is high, tell the host to treat it as a prior, not a measurement.
@@ -433,9 +443,9 @@ export function computeSignals(
       if (Number.isFinite(dt) && dt <= firstBsod && firstBsod - dt <= onsetWindowMs) {
         const days = Math.round((firstBsod - dt) / (24 * 60 * 60 * 1000));
         const label = `${d.device ?? "a driver"}${d.version ? ` ${d.version}` : ""}`;
-        notes.push(`Crashes began ~${days} day(s) after ${label} was changed — possible trigger (temporal, not proof)`);
-        evidence_basis.push(`crash onset within ${days}d of driver change: ${label}`);
-        if (d.device) onsetDriver = { device: d.device, detail: `changed ~${days}d before the first crash` };
+        notes.push(`Crashes began ~${days} day(s) after the driver date of ${label} — possible trigger (this is the driver's build date, not necessarily its install date; temporal, not proof)`);
+        evidence_basis.push(`crash onset within ${days}d of driver date: ${label}`);
+        if (d.device) onsetDriver = { device: d.device, detail: `driver dated ~${days}d before the first crash (build date, not necessarily install; temporal, not proof)` };
         break;
       }
     }
@@ -507,7 +517,8 @@ export function computeSignals(
   // --- Plain-text verdict card (human-first, code-derived scaffold) ------
   const rank: Record<Indicator, number> = { low: 0, medium: 1, high: 2 };
   let lean: string;
-  if (!hasCrash && !wheaPresent) lean = "NOTHING TO DIAGNOSE";
+  if (!hasCrash && !wheaPresent)
+    lean = hasNonFatalRecovery ? "NON-FATAL ISSUES (no BSOD) — watch item" : "NOTHING TO DIAGNOSE";
   else if (rank[hardware_indicator] === rank[driver_indicator])
     lean = rank[hardware_indicator] === 0 ? "INCONCLUSIVE" : "MIXED (hardware + driver signals)";
   else lean = rank[hardware_indicator] > rank[driver_indicator] ? "HARDWARE-leaning" : "DRIVER-leaning";
@@ -528,7 +539,7 @@ export function computeSignals(
   if (evidence_basis.length) cardLines.push(`why: ${evidence_basis.slice(0, 3).join("; ")}`);
   if (suspect_drivers.length) {
     cardLines.push(
-      `suspect drivers: ${suspect_drivers
+      `suspect drivers (no-admin, not confirmed): ${suspect_drivers
         .slice(0, 4)
         .map((s) => (s.sources.length > 1 ? `${s.name} (${s.sources.length} sources)` : s.name))
         .join(", ")}`,

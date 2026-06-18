@@ -33,7 +33,10 @@ $ErrorActionPreference = 'SilentlyContinue'
 # the interactive console is often a legacy code page (e.g. CP949).
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}
 $COLLECTOR_VERSION = $CollectorVersion  # single-sourced from package.json via the TS layer
-$from = (Get-Date).AddDays(-[math]::Abs($TimeWindowDays))
+# Window lower bound. 0 = all history (matches decode_whea and the drill branch): use a
+# floor far in the past so every StartTime/DriverDate filter below includes everything,
+# instead of (Get-Date).AddDays(-0) = now, which would scan a zero-width window.
+$from = if ($TimeWindowDays -gt 0) { (Get-Date).AddDays(-[math]::Abs($TimeWindowDays)) } else { [datetime]::new(1601, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc) }
 
 # Shared CPER decoder (Decode-CperRecord / Get-CperSeverityCode / classification).
 # Dot-sourced so the binary parsing lives in exactly one place (Cper.ps1).
@@ -433,8 +436,11 @@ try {
   # 3033 = an image was blocked from loading (signing enforced); 3077 = it WOULD be
   # blocked (audit). Extract the blocked image's LEAF filename only (locale-independent
   # — we parse the path, not the message text; leaf-only avoids leaking full paths).
+  # Match .sys/.dll only, NOT .exe: a 3033/3077 message also names the LOADER process
+  # (e.g. ...(svchost.exe) attempted to load X.sys...), and that .exe is benign — pulling
+  # it in would mis-attribute a system loader as a blocked/suspect driver.
   foreach ($e in ($ci | Where-Object { $_.Id -eq 3033 -or $_.Id -eq 3077 })) {
-    foreach ($m in [regex]::Matches("$($e.Message)", '(?i)[^\\/\s">]+\.(?:sys|dll|exe)\b')) {
+    foreach ($m in [regex]::Matches("$($e.Message)", '(?i)[^\\/\s">]+\.(?:sys|dll)\b')) {
       [void]$ciBlocked.Add($m.Value.ToLower())
     }
   }
@@ -529,7 +535,7 @@ $gpuTdrSummary = [ordered]@{
 $lkr = @()
 if (Test-Path -LiteralPath 'C:\Windows\LiveKernelReports') {
   try {
-    $lkr = @(Get-ChildItem 'C:\Windows\LiveKernelReports\*.dmp' -Recurse -ErrorAction Stop |
+    $lkr = @(Get-ChildItem 'C:\Windows\LiveKernelReports\*.dmp' -Recurse -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 25 | ForEach-Object {
           [ordered]@{ category = (Split-Path (Split-Path $_.FullName -Parent) -Leaf); file = $_.Name; time = To-Iso $_.LastWriteTime }
         })
