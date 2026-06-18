@@ -357,6 +357,8 @@ export interface CodeIntegrityEvent {
 
 export interface Integrity {
   codeintegrity_events_by_id: CodeIntegrityEvent[];
+  /** Distinct leaf filenames blocked / would-be-blocked by CodeIntegrity (events 3033/3077). */
+  blocked_images?: string[];
 }
 
 export interface MemoryDiagnostics {
@@ -409,6 +411,12 @@ export interface DerivedSignals {
   notes: string[];
   /** Reasons to read the signals cautiously (partial collection, thin evidence, sampling). */
   caveats: string[];
+  /**
+   * Short, code-generated plain-text verdict summary (leaning, confidence+ceiling,
+   * indicators, top facts, first caveat). A human-first scaffold the host can lead the
+   * report with — derived deterministically, never exceeding the other fields.
+   */
+  card: string;
 }
 
 export interface SkippedCollector {

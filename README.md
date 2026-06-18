@@ -66,9 +66,9 @@ claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 
 | 도구 | 언제 호출하나 | 무엇을 반환하나 |
 |---|---|---|
-| `collect_crash_evidence` | 진단을 시작할 때 가장 먼저 | 정규화 요약(환경, BugCheck 분포, WHEA 요약과 부품 분포, 요약 타임라인, 변경점, 무결성, 메모리 진단, 디스크 헬스, 결정론 신호와 신뢰도) |
+| `collect_crash_evidence` | 진단을 시작할 때 가장 먼저 | 정규화 요약(환경, BugCheck 분포, WHEA 요약과 부품 분포, 요약 타임라인, 변경점, 무결성, 메모리 진단, 디스크 헬스, 결정론 신호와 신뢰도, 평문 verdict 카드) |
 | `decode_whea` | `whea.total > 0`일 때 | CPER 디코딩(severity, section 유형, 메모리 물리주소)과 `component_distribution` |
-| `analyze_minidump` | 범인 모듈·드라이버를 특정할 때 | 상태값(`status`)과 안내. 디버거가 있으면 `!analyze -v` 요약, 없으면 헤더 BugCheck. `all=true`면 여러 덤프의 재발 범인 집계 |
+| `analyze_minidump` | 범인 모듈·드라이버를 특정할 때 | 상태값(`status`)과 안내. 디버거가 있으면 `!analyze -v` 요약, 없으면 헤더 BugCheck(흔한 코드는 파라미터 의미 디코딩). `all=true`면 여러 덤프의 재발 범인 집계 |
 | `build_support_bundle` | 지원팀에 증거를 넘길 때 | `dry_run=true`(기본)는 포함 항목과 누출 프로필 미리보기, `dry_run=false`로 zip 생성(파일별 SHA-256과 누출 목록 동봉) |
 | `drill_down` | 요약 너머 원본 레코드가 필요할 때 | 스트림별 원본 레코드(페이지 단위) |
 | `validate_report` | 리포트를 확정하기 직전(마지막) | 초안 verdict(분류·신뢰도)를 새 수집으로 재도출한 결정론 신호와 대조해 `valid`·`violations`와 상한을 넘은 값의 클램프를 반환 |

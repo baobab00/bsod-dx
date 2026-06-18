@@ -5,7 +5,7 @@ import { win32 as winPath } from "node:path";
 import { psScript } from "../lib/paths.js";
 import { platformGuard } from "../lib/platform.js";
 import { runPowerShellJson } from "../lib/powershell.js";
-import { bugcheckEntry, bugcheckName } from "../lib/lookup.js";
+import { bugcheckEntry, bugcheckName, decodeBugcheckParams } from "../lib/lookup.js";
 import { redactToolResult, withRedaction } from "../lib/redact.js";
 import { jsonError, jsonResult, toArray } from "../lib/util.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -68,6 +68,7 @@ interface MinidumpRaw {
   debugger_path?: string;
   bugcheck_code?: string | null;
   bugcheck_params?: string[];
+  bugcheck_params_decoded?: Array<{ value: string; meaning: string | null }>;
   image_name?: string | null;
   module_name?: string | null;
   failure_bucket_id?: string | null;
@@ -135,6 +136,10 @@ export async function analyzeMinidump(args: AnalyzeMinidumpArgs): Promise<CallTo
     d.bugcheck_name = entry.name;
     if (entry.typical_causes) d.typical_causes = entry.typical_causes;
   }
+  // Label the dump's bugcheck parameters with their documented meanings (when this
+  // code has a parameter template in the lookup table).
+  const decodedParams = decodeBugcheckParams(d.bugcheck_code, d.bugcheck_params);
+  if (decodedParams) d.bugcheck_params_decoded = decodedParams;
 
   // Batch mode: enrich the recurring bugcheck codes with names too.
   if (d.mode === "batch" && Array.isArray(d.by_bugcheck)) {

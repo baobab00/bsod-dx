@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { classifyRun } from "../dist/lib/powershell.js";
 import { normalizeRaw } from "../dist/tools/collectCrashEvidence.js";
 import { evaluateClaim } from "../dist/tools/validateReport.js";
+import { decodeBugcheckParams } from "../dist/lib/lookup.js";
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -208,4 +209,27 @@ test("evaluateClaim: confidence and classification violations stack", () => {
   const r = evaluateClaim({ classification: "hardware", confidence: "high" }, sig({ confidence: "low", hardware_indicator: "low" }));
   assert.equal(r.violations.length, 2);
   assert.deepEqual(r.clamped, { classification: "inconclusive", confidence: "low" });
+});
+
+// --- decodeBugcheckParams (bugcheck parameter decoder) ----------------------
+test("decodeBugcheckParams labels params for a code that has a template", () => {
+  const d = decodeBugcheckParams("0x000000d1", ["0xffff", "0x2", "0x0", "0xfffff800abcd"]);
+  assert.ok(Array.isArray(d) && d.length === 4);
+  assert.equal(d[0].meaning, "memory referenced");
+  assert.equal(d[1].meaning, "IRQL at time of reference");
+  assert.equal(d[2].meaning, "access type (0=read, 1=write, 8=execute)");
+  assert.equal(d[3].value, "0xfffff800abcd");
+});
+
+test("decodeBugcheckParams returns null without a template, params, or a known code", () => {
+  assert.equal(decodeBugcheckParams("0x0000001a", ["0x1"]), null); // 0x1A has no param template
+  assert.equal(decodeBugcheckParams("0x000000d1", []), null); // no params
+  assert.equal(decodeBugcheckParams(null, ["0x1"]), null);
+  assert.equal(decodeBugcheckParams("0xdeadbeef", ["0x1"]), null); // unknown code
+});
+
+test("decodeBugcheckParams leaves params beyond the template unlabeled", () => {
+  const d = decodeBugcheckParams("0x000000d1", ["a", "b", "c", "d", "e"]);
+  assert.equal(d.length, 5);
+  assert.equal(d[4].meaning, null);
 });

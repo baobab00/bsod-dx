@@ -199,6 +199,39 @@ test("REGRESSION: an info-level WHEA day spike must not inflate the hardware vol
   assert.equal(s.hardware_indicator, "low", "info-only WHEA spike must not push hardware up");
 });
 
+test("CodeIntegrity blocked images surface a note but do NOT change the indicators", () => {
+  const base = {
+    bugchecks: { total: 1, by_code: [{ code: "0x000000d1", name: "DRIVER_IRQL_NOT_LESS_OR_EQUAL", count: 1, first: null, last: null }], events: [] },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  };
+  const without = computeSignals(base);
+  const withBlk = computeSignals({ ...base, integrity: { codeintegrity_events_by_id: [], blocked_images: ["baddrv.sys", "evil.dll"] } });
+  assert.equal(withBlk.driver_indicator, without.driver_indicator, "a blocked image must not move the driver indicator");
+  assert.equal(withBlk.hardware_indicator, without.hardware_indicator);
+  assert.ok(withBlk.notes.some((n) => n.includes("CodeIntegrity blocked 2 image(s)") && n.includes("baddrv.sys")));
+  assert.ok(!without.notes.some((n) => n.includes("CodeIntegrity blocked")));
+});
+
+test("verdict card: code-derived plain-text summary reflects the indicators", () => {
+  const hw = computeSignals(load("hardware-cache.json"));
+  assert.match(hw.card, /VERDICT.*HARDWARE-leaning.*confidence high/i);
+  assert.match(hw.card, /hardware=high/);
+  assert.match(hw.card, /WHEA->BSOD correlation=strong/);
+  assert.match(hw.card, /^caveat: /m, "should surface the first caveat");
+
+  const driver = computeSignals(load("driver.json"));
+  assert.match(driver.card, /DRIVER-leaning/);
+
+  const clean = computeSignals(load("clean.json"));
+  assert.match(clean.card, /NOTHING TO DIAGNOSE/);
+});
+
 test("DRIFT GUARD: signals code sets agree with the bugcheck-codes table categories", () => {
   // The classifier's hardware/driver sets and the lookup table's `category` field
   // must not contradict each other (the 0x7F-style inconsistency the review found).

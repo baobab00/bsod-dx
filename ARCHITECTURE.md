@@ -84,6 +84,7 @@ System / Application 이벤트 로그, WMI/CIM, 레지스트리, Minidump
 - `evidence_basis`: 각 지표 점수가 어떤 카운트에서 나왔는지의 감사 가능한 근거 목록.
 - `caveats`: 신호를 신중히 읽어야 할 이유(부분 수집/타임아웃, 증거 빈약, 표본 분류 등).
 - `notes`: 위 판단의 근거가 되는 사실 관찰(영문). 호스트 LLM이 사용자 언어로 옮겨 리포트에 인용합니다.
+- `card`: 위 값들로 코드가 생성한 **평문 verdict 요약**(leaning · confidence+상한 · 지표 · 핵심 사실 · 첫 캐비엇). 호스트가 리포트를 이 카드로 시작한 뒤 스키마로 확장하도록 하는 사람-우선 스캐폴드(다른 필드를 초과하지 않음).
 
 지표 산출 시 다음을 지킵니다. (1) 크래시가 전혀 없는 머신에서는 "최근 드라이버 변경"이나 "WHEA 부재" 같은 약한 소프트웨어 신호만으로 지표를 올리지 않습니다(게이팅). (2) 드라이버류 코드만 여러 개 섞여 있을 때는 하드웨어 지표를 올리지 않습니다(플레이북 의도와 일치). (3) WHEA 볼륨은 corrected+recoverable+fatal로 보고 수집 기간으로 정규화합니다. 또한 Windows 메모리 진단이 "오류"를 보고하면(확정적 테스트 실패) 단독으로 하드웨어 지표를 high로 올립니다.
 
@@ -104,7 +105,7 @@ WHEA-Logger 이벤트의 RawData에서 UEFI Common Platform Error Record를 직�
 
 부품 분류는 최근 일부가 아니라 **수집 기간 내 전(全) 레코드를 섹션 단위로 집계**해 산출하며(`component_distribution` 예: `{cache: 590, memory: 2}`), 표본 상한을 넘으면 `classification_sampled`로 표시합니다. BSOD 시간 상관에 쓰는 원시 WHEA 타임스탬프가 상한(5000)을 넘어 잘리면 `correlation_times_sampled`로 표시해 signals가 "상관이 과소평가될 수 있음" 캐비엇을 답니다. 골든 CPER 바이트 픽스처(`test/Cper.Tests.ps1`, Pester)가 오프셋·분류·severity 계약을 고정합니다.
 
-minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. signature는 PAGEDU64, BugCheckCode는 0x38(u32), 64비트 파라미터는 0x40, 0x48, 0x50, 0x58입니다.
+minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. signature는 PAGEDU64, BugCheckCode는 0x38(u32), 64비트 파라미터는 0x40, 0x48, 0x50, 0x58입니다. `analyze_minidump`는 코드에 파라미터 템플릿이 있는 흔한 버그체크(0xA/0xD1/0x50/0x7E/0x1E/0x3B/0x9F/0x19/0x124/0x133)에 한해 p1–p4의 의미를 `bugcheck_params_decoded`로 라벨링합니다(값 해석만, 추론 없음). CodeIntegrity 3033/3077(차단/감사) 이벤트에서는 차단된 이미지의 **leaf 파일명**만 추출해 `integrity.blocked_images`로 노출합니다(경로 미노출, 로케일 독립). 차단 이미지는 종종 양성이므로 지표를 올리지 않고 note로만 표면화합니다.
 
 ## 추가 하드웨어 증거 (메모리 진단 · 스토리지)
 

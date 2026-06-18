@@ -423,16 +423,28 @@ $changes = [ordered]@{
 
 # --- integrity ---------------------------------------------------------------
 $ciById = @()
+$ciBlocked = New-Object System.Collections.Generic.HashSet[string]
 try {
   $ci = @(Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 500 -ErrorAction Stop |
       Where-Object { $_.TimeCreated -ge $from })
   $ciById = @($ci | Group-Object Id | Sort-Object Count -Descending | ForEach-Object {
       [ordered]@{ id = [int]$_.Name; count = $_.Count; sample_first_line = (First-Line $_.Group[0].Message) }
     })
+  # 3033 = an image was blocked from loading (signing enforced); 3077 = it WOULD be
+  # blocked (audit). Extract the blocked image's LEAF filename only (locale-independent
+  # — we parse the path, not the message text; leaf-only avoids leaking full paths).
+  foreach ($e in ($ci | Where-Object { $_.Id -eq 3033 -or $_.Id -eq 3077 })) {
+    foreach ($m in [regex]::Matches("$($e.Message)", '(?i)[^\\/\s">]+\.(?:sys|dll|exe)\b')) {
+      [void]$ciBlocked.Add($m.Value.ToLower())
+    }
+  }
 } catch {
   Add-Skip 'codeintegrity' $_.Exception.Message
 }
-$integrity = [ordered]@{ codeintegrity_events_by_id = @($ciById) }
+$integrity = [ordered]@{
+  codeintegrity_events_by_id = @($ciById)
+  blocked_images             = @($ciBlocked | Select-Object -First 50)
+}
 
 # --- memory diagnostics (Windows Memory Diagnostic results; no admin) ---------
 # A passed/failed memtest is a durable fact, so this is intentionally NOT limited

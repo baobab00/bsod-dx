@@ -10,6 +10,12 @@ Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool 
 removed; changes are additive or internal.
 
 ### Added
+- Plain-text verdict card (`derived_signals.card`): a code-derived, human-first summary
+  (leaning, confidence + ceiling, indicators, top facts, first caveat) to lead the report.
+- Bugcheck parameter decoder: parameter templates for common stop codes in the lookup
+  table plus `bugcheck_params_decoded` in `analyze_minidump` (labels p1–p4 with meanings).
+- CodeIntegrity driver-block decoding: events 3033/3077 surface the blocked image leaf
+  names in `integrity.blocked_images` (note-only — not scored, since blocks are often benign).
 - `validate_report` tool: re-derives the deterministic indicators and the confidence
   ceiling from a fresh collection and checks a draft verdict against them — clamping a
   confidence above the ceiling, or a hardware/driver classification not backed by at

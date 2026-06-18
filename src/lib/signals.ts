@@ -393,6 +393,18 @@ export function computeSignals(
     notes.push(`${recentDrivers} recently changed driver(s) (check as a possible trigger)`);
   }
 
+  // CodeIntegrity-blocked images (events 3033/3077): surfaced for the host to weigh,
+  // but NOT scored — a blocked image is often a benign unsigned binary that never
+  // loaded, so it must not move the driver indicator on its own.
+  const blockedImages = raw.integrity?.blocked_images ?? [];
+  if (blockedImages.length > 0) {
+    const shown = blockedImages.slice(0, 5).join(", ");
+    notes.push(
+      `CodeIntegrity blocked ${blockedImages.length} image(s): ${shown}${blockedImages.length > 5 ? ", …" : ""} ` +
+        `— a blocked/unsigned driver can be a crash culprit or a benign block; verify against the crash timeline`,
+    );
+  }
+
   // Driver-change <-> crash-onset correlation (temporal only, NOT causal): did
   // crashes begin shortly AFTER a driver was changed?
   if (hasCrash && bsodTimes.length > 0) {
@@ -436,6 +448,31 @@ export function computeSignals(
 
   if (raw.timeline?.boot_loop_detected) notes.push("Boot-loop pattern detected");
 
+  // --- Plain-text verdict card (human-first, code-derived scaffold) ------
+  const rank: Record<Indicator, number> = { low: 0, medium: 1, high: 2 };
+  let lean: string;
+  if (!hasCrash && !wheaPresent) lean = "NOTHING TO DIAGNOSE";
+  else if (rank[hardware_indicator] === rank[driver_indicator])
+    lean = rank[hardware_indicator] === 0 ? "INCONCLUSIVE" : "MIXED (hardware + driver signals)";
+  else lean = rank[hardware_indicator] > rank[driver_indicator] ? "HARDWARE-leaning" : "DRIVER-leaning";
+
+  const factBits: string[] = [];
+  if (hasCrash) factBits.push(`bugchecks=${totalBugchecks} (${distinct} code${distinct === 1 ? "" : "s"})`);
+  if (wheaPresent) {
+    const sevBits = sev
+      ? [sev.fatal ? `Fatal ${sev.fatal}` : "", sev.recoverable ? `Recoverable ${sev.recoverable}` : "", sev.corrected ? `Corrected ${sev.corrected}` : ""].filter(Boolean).join(", ")
+      : "";
+    factBits.push(`WHEA=${wheaTotal}${sevBits ? ` (${sevBits})` : ""}${comp && comp !== "unknown" ? `, component ${comp}` : ""}`);
+  }
+  const cardLines = [
+    `VERDICT (code-derived, advisory): ${lean} — confidence ${confidence} (server ceiling; the report must not exceed it)`,
+    `indicators: hardware=${hardware_indicator}, driver=${driver_indicator}; WHEA->BSOD correlation=${corr.level}`,
+  ];
+  if (factBits.length) cardLines.push(`facts: ${factBits.join("; ")}`);
+  if (evidence_basis.length) cardLines.push(`why: ${evidence_basis.slice(0, 3).join("; ")}`);
+  if (caveats.length) cardLines.push(`caveat: ${caveats[0]}`);
+  const card = cardLines.join("\n");
+
   return {
     distinct_bugcheck_codes: distinct,
     whea_present: wheaPresent,
@@ -446,5 +483,6 @@ export function computeSignals(
     evidence_basis,
     notes,
     caveats,
+    card,
   };
 }
