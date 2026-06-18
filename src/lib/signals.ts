@@ -15,21 +15,25 @@ import type {
 } from "./schema.js";
 import { parseBugcheckCode } from "./util.js";
 
-// Bugcheck codes that, per the playbook (§3), lean hardware. 0x20001
-// (HYPERVISOR_ERROR) only counts as a hardware signal when WHEA is also present
-// — on its own it does not localize the cause.
-const HARDWARE_CODES = new Set<number>([
+// Bugcheck codes that, per the playbook (§3), lean hardware. These agree with the
+// `category` field of the bugcheck-codes lookup table (a drift test in
+// signals.test.mjs enforces that every code here is a hardware-leaning category).
+// Exported read-only for that test.
+export const HARDWARE_CODES = new Set<number>([
   0x124, // WHEA_UNCORRECTABLE_ERROR
   0x9c, // MACHINE_CHECK_EXCEPTION
   0x101, // CLOCK_WATCHDOG_TIMEOUT
   0xbe, // ATTEMPTED_WRITE_TO_READONLY_MEMORY (bit-flip / memory corruption)
 ]);
-const HARDWARE_CODES_WITH_WHEA = new Set<number>([
-  0x20001, // HYPERVISOR_ERROR — hardware-leaning only alongside WHEA
+// Hardware-leaning ONLY when WHEA is also present — on their own they are too
+// ambiguous to localize the cause, so they require hardware-error corroboration.
+export const HARDWARE_CODES_WITH_WHEA = new Set<number>([
+  0x20001, // HYPERVISOR_ERROR
+  0x7f, // UNEXPECTED_KERNEL_MODE_TRAP (often CPU/RAM with a double fault, but also driver/software)
 ]);
 
 // Codes that lean driver/software (playbook §3 quick table).
-const DRIVER_CODES = new Set<number>([
+export const DRIVER_CODES = new Set<number>([
   0xd1, // DRIVER_IRQL_NOT_LESS_OR_EQUAL
   0x133, // DPC_WATCHDOG_VIOLATION
   0x9f, // DRIVER_POWER_STATE_FAILURE

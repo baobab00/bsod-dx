@@ -44,6 +44,10 @@
     {
       "name": "drill_down",
       "description": "Return raw records for a single evidence stream (bugchecks/whea/timeline/drivers/hotfixes/codeintegrity)."
+    },
+    {
+      "name": "validate_report",
+      "description": "Check a draft verdict against deterministic signals re-derived from a fresh collection; clamps confidence/classification that exceed the code-derived bounds."
     }
   ]
 }

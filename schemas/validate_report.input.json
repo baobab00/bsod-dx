@@ -1,0 +1,53 @@
+{
+  "$ref": "#/definitions/validate_report",
+  "definitions": {
+    "validate_report": {
+      "type": "object",
+      "properties": {
+        "classification": {
+          "type": "string",
+          "enum": [
+            "hardware",
+            "driver",
+            "firmware",
+            "os",
+            "inconclusive"
+          ],
+          "description": "The root-cause classification your draft report is about to state. The server checks it against the code-derived indicators (a 'hardware'/'driver' verdict needs at least a medium matching indicator)."
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "description": "The confidence your draft report is about to state. The server compares it to the code-derived ceiling and clamps it down if it is higher (it may go lower)."
+        },
+        "component": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional component hint your report names (e.g. 'dram', 'cpu-cache', 'driver:nvlddmkm.sys'). Echoed back."
+        },
+        "time_window_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365,
+          "default": 30,
+          "description": "Re-collect over this window to re-derive the signals; match the window your analysis used. 0 = all. Default 30."
+        },
+        "include_admin_collectors": {
+          "type": "boolean",
+          "default": false,
+          "description": "Attempt elevation-only collectors when re-deriving (matches collect_crash_evidence). Default false."
+        }
+      },
+      "required": [
+        "classification",
+        "confidence"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

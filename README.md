@@ -71,6 +71,7 @@ claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 | `analyze_minidump` | 범인 모듈·드라이버를 특정할 때 | 상태값(`status`)과 안내. 디버거가 있으면 `!analyze -v` 요약, 없으면 헤더 BugCheck. `all=true`면 여러 덤프의 재발 범인 집계 |
 | `build_support_bundle` | 지원팀에 증거를 넘길 때 | `dry_run=true`(기본)는 포함 항목과 누출 프로필 미리보기, `dry_run=false`로 zip 생성(파일별 SHA-256과 누출 목록 동봉) |
 | `drill_down` | 요약 너머 원본 레코드가 필요할 때 | 스트림별 원본 레코드(페이지 단위) |
+| `validate_report` | 리포트를 확정하기 직전(마지막) | 초안 verdict(분류·신뢰도)를 새 수집으로 재도출한 결정론 신호와 대조해 `valid`·`violations`와 상한을 넘은 값의 클램프를 반환 |
 
 **리소스**: `playbook`(진단 방법론), `bugcheck-codes`(코드에서 이름·원인), `whea-section-guids`(CPER section GUID에서 부품). &nbsp;**프롬프트**: `bsod-triage`(클라이언트에서 `/bsod-triage`로 노출).
 
@@ -81,7 +82,8 @@ claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 1. `collect_crash_evidence`로 증거를 수집합니다.
 2. WHEA가 있으면 `decode_whea`, 최신 덤프가 있으면 `analyze_minidump`를 호출합니다.
 3. playbook과 lookup 리소스를 근거로 의미를 해석합니다.
-4. 사실과 추정을 분리하고, 신뢰도·증거 인용·단계별 권고를 담은 구조적 리포트를 사용자 언어로 작성합니다.
+4. 사실과 추정을 분리하고, 신뢰도·증거 인용·단계별 권고를 담은 구조적 리포트 초안을 작성합니다.
+5. 확정 직전 `validate_report`로 초안의 분류·신뢰도를 결정론 신호와 대조하고(상한 초과 시 클램프), 사용자 언어로 최종 리포트를 제출합니다.
 
 ## 알려진 제약
 

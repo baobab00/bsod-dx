@@ -27,6 +27,7 @@ const inputs = {
   analyze_minidump: schema.analyzeMinidumpInput,
   build_support_bundle: schema.buildSupportBundleInput,
   drill_down: schema.drillDownInput,
+  validate_report: schema.validateReportInput,
 };
 
 for (const [name, shape] of Object.entries(inputs)) {

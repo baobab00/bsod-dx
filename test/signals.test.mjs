@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { computeSignals } from "../dist/lib/signals.js";
+import {
+  computeSignals,
+  HARDWARE_CODES,
+  HARDWARE_CODES_WITH_WHEA,
+  DRIVER_CODES,
+} from "../dist/lib/signals.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const load = (n) => JSON.parse(readFileSync(resolve(here, "fixtures", n), "utf8"));
@@ -192,4 +197,28 @@ test("REGRESSION: an info-level WHEA day spike must not inflate the hardware vol
   // actionable = 3 (corrected); the 9996 info records must not trigger the burst boost.
   assert.ok(!s.evidence_basis.some((e) => /peak 9999/.test(e)), "must not report a peak exceeding actionable");
   assert.equal(s.hardware_indicator, "low", "info-only WHEA spike must not push hardware up");
+});
+
+test("DRIFT GUARD: signals code sets agree with the bugcheck-codes table categories", () => {
+  // The classifier's hardware/driver sets and the lookup table's `category` field
+  // must not contradict each other (the 0x7F-style inconsistency the review found).
+  // Every classified code must be documented AND sit in a matching category bucket.
+  const table = JSON.parse(
+    readFileSync(resolve(here, "..", "dist", "resources", "bugcheck-codes.json"), "utf8"),
+  );
+  const codes = table.codes ?? table;
+  const catOf = (n) => codes["0x" + n.toString(16).padStart(8, "0")]?.category ?? null;
+  const HW_CATS = new Set(["hardware", "memory", "disk", "power", "firmware"]);
+  const DRV_CATS = new Set(["driver", "gpu-driver"]);
+
+  for (const n of [...HARDWARE_CODES, ...HARDWARE_CODES_WITH_WHEA]) {
+    const c = catOf(n);
+    assert.ok(c, `0x${n.toString(16)} must be documented in bugcheck-codes.json`);
+    assert.ok(HW_CATS.has(c), `0x${n.toString(16)} is classified hardware-leaning but the table says '${c}'`);
+  }
+  for (const n of DRIVER_CODES) {
+    const c = catOf(n);
+    assert.ok(c, `0x${n.toString(16)} must be documented in bugcheck-codes.json`);
+    assert.ok(DRV_CATS.has(c), `0x${n.toString(16)} is classified driver-leaning but the table says '${c}'`);
+  }
 });

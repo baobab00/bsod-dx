@@ -25,7 +25,7 @@ async function withClient(fn) {
   }
 }
 
-test("server boots and registers the 5 tools", async () => {
+test("server boots and registers the 6 tools", async () => {
   const names = await withClient(async (c) => (await c.listTools()).tools.map((t) => t.name).sort());
   assert.deepEqual(names, [
     "analyze_minidump",
@@ -33,6 +33,7 @@ test("server boots and registers the 5 tools", async () => {
     "collect_crash_evidence",
     "decode_whea",
     "drill_down",
+    "validate_report",
   ]);
 });
 

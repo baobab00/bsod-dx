@@ -10,6 +10,12 @@ Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool 
 removed; changes are additive or internal.
 
 ### Added
+- `validate_report` tool: re-derives the deterministic indicators and the confidence
+  ceiling from a fresh collection and checks a draft verdict against them — clamping a
+  confidence above the ceiling, or a hardware/driver classification not backed by at
+  least a medium matching indicator, down to the allowed value. Turns the
+  confidence-ceiling rule from a prompt-only instruction into a callable guard (the
+  bsod-triage prompt now calls it before finalizing).
 - `drill_down` gains `time_window_days` (0 = all history) so its time-based streams
   agree with the `collect_crash_evidence` / `decode_whea` window.
 - `build_support_bundle` reports `integrity_verified` / `needs_review` plus a
@@ -32,6 +38,9 @@ removed; changes are additive or internal.
 - Bugcheck-code parsing unified on a strict `parseBugcheckCode` (rejects malformed input,
   no 32-bit truncation) shared by `normalizeBugcheckCode` and the signals layer.
 - Timestamps sort by instant (DST-correct) before ISO projection.
+- Reconciled the bugcheck classifier with the lookup table's `category` field
+  (0x7F now counts as hardware only alongside WHEA), guarded by a drift test that
+  asserts the hardware/driver code sets do not contradict the table.
 - Packaging: `.mcpb` slimmed (esbuild/eslint trees excluded); `@anthropic-ai/mcpb` pinned
   to 2.1.2; `prepack` now builds.
 - A spec-legal tool call that omits `arguments` is accepted (all-default tools); required

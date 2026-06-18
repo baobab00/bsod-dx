@@ -13,12 +13,14 @@ import {
   collectCrashEvidenceInput,
   decodeWheaInput,
   drillDownInput,
+  validateReportInput,
 } from "./lib/schema.js";
 import { collectCrashEvidence } from "./tools/collectCrashEvidence.js";
 import { decodeWhea } from "./tools/decodeWhea.js";
 import { analyzeMinidump } from "./tools/analyzeMinidump.js";
 import { buildSupportBundle } from "./tools/buildSupportBundle.js";
 import { drillDown } from "./tools/drillDown.js";
+import { validateReport } from "./tools/validateReport.js";
 import { bsodTriageMessages } from "./prompts/bsodTriage.js";
 
 const server = new McpServer({ name: "bsod-dx", version: serverVersion() });
@@ -117,6 +119,25 @@ server.registerTool(
     annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
   },
   async (args) => drillDown(args),
+);
+
+server.registerTool(
+  "validate_report",
+  {
+    title: "Validate report verdict",
+    description:
+      "Call LAST, before finalizing the diagnostic report, to check the draft verdict " +
+      "against the deterministic signals. Re-derives the hardware/driver indicators and " +
+      "the confidence ceiling from a FRESH collection (the host cannot supply the numbers) " +
+      "and returns valid/violations plus the clamped values the report must not exceed: a " +
+      "confidence above the code-derived ceiling is lowered, and a hardware/driver " +
+      "classification not backed by at least a medium matching indicator is clamped to " +
+      "inconclusive. This makes the 'confidence is a ceiling' rule a checkable guard rather " +
+      "than prose; apply the clamp and cite authoritative.evidence_basis.",
+    inputSchema: validateReportInput,
+    annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
+  },
+  async (args) => validateReport(args),
 );
 
 // ---------------------------------------------------------------------------

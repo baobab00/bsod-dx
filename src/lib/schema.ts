@@ -117,6 +117,38 @@ export const buildSupportBundleInput = {
     ),
 };
 
+export const validateReportInput = {
+  classification: z
+    .enum(["hardware", "driver", "firmware", "os", "inconclusive"])
+    .describe(
+      "The root-cause classification your draft report is about to state. The server " +
+        "checks it against the code-derived indicators (a 'hardware'/'driver' verdict " +
+        "needs at least a medium matching indicator).",
+    ),
+  confidence: z
+    .enum(["high", "medium", "low"])
+    .describe(
+      "The confidence your draft report is about to state. The server compares it to " +
+        "the code-derived ceiling and clamps it down if it is higher (it may go lower).",
+    ),
+  component: z
+    .string()
+    .max(120)
+    .optional()
+    .describe("Optional component hint your report names (e.g. 'dram', 'cpu-cache', 'driver:nvlddmkm.sys'). Echoed back."),
+  time_window_days: z
+    .number()
+    .int()
+    .min(0)
+    .max(365)
+    .default(30)
+    .describe("Re-collect over this window to re-derive the signals; match the window your analysis used. 0 = all. Default 30."),
+  include_admin_collectors: z
+    .boolean()
+    .default(false)
+    .describe("Attempt elevation-only collectors when re-deriving (matches collect_crash_evidence). Default false."),
+};
+
 export const drillDownStreams = [
   "bugchecks",
   "whea",

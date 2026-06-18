@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyRun } from "../dist/lib/powershell.js";
 import { normalizeRaw } from "../dist/tools/collectCrashEvidence.js";
+import { evaluateClaim } from "../dist/tools/validateReport.js";
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -155,4 +156,56 @@ test("platformGuard returns null on win32", async () => {
   } finally {
     if (original) Object.defineProperty(process, "platform", original);
   }
+});
+
+// --- evaluateClaim (validate_report enforcement core) -----------------------
+const sig = (over = {}) => ({
+  confidence: "medium",
+  hardware_indicator: "medium",
+  driver_indicator: "low",
+  ...over,
+});
+
+test("evaluateClaim: a claim within bounds is valid with no violations", () => {
+  const r = evaluateClaim({ classification: "hardware", confidence: "medium" }, sig());
+  assert.equal(r.valid, true);
+  assert.deepEqual(r.violations, []);
+  assert.deepEqual(r.clamped, { classification: "hardware", confidence: "medium" });
+});
+
+test("evaluateClaim: confidence above the ceiling is clamped down", () => {
+  const r = evaluateClaim({ classification: "hardware", confidence: "high" }, sig({ confidence: "medium" }));
+  assert.equal(r.valid, false);
+  assert.equal(r.clamped.confidence, "medium");
+  assert.ok(r.violations.some((v) => v.field === "confidence" && v.allowed === "medium"));
+});
+
+test("evaluateClaim: confidence BELOW the ceiling is allowed (may go lower)", () => {
+  const r = evaluateClaim({ classification: "hardware", confidence: "low" }, sig({ confidence: "high" }));
+  assert.equal(r.valid, true);
+  assert.equal(r.clamped.confidence, "low");
+});
+
+test("evaluateClaim: a hardware verdict without a medium+ hardware indicator clamps to inconclusive", () => {
+  const r = evaluateClaim({ classification: "hardware", confidence: "low" }, sig({ hardware_indicator: "low" }));
+  assert.equal(r.valid, false);
+  assert.equal(r.clamped.classification, "inconclusive");
+  assert.ok(r.violations.some((v) => v.field === "classification"));
+});
+
+test("evaluateClaim: a driver verdict without a medium+ driver indicator clamps to inconclusive", () => {
+  const r = evaluateClaim({ classification: "driver", confidence: "low" }, sig({ driver_indicator: "low" }));
+  assert.equal(r.clamped.classification, "inconclusive");
+});
+
+test("evaluateClaim: inconclusive and firmware/os are not classification-flagged", () => {
+  assert.equal(evaluateClaim({ classification: "inconclusive", confidence: "low" }, sig({ hardware_indicator: "low" })).valid, true);
+  assert.equal(evaluateClaim({ classification: "firmware", confidence: "low" }, sig({ hardware_indicator: "low", driver_indicator: "low" })).valid, true);
+  assert.equal(evaluateClaim({ classification: "os", confidence: "low" }, sig({ hardware_indicator: "low", driver_indicator: "low" })).valid, true);
+});
+
+test("evaluateClaim: confidence and classification violations stack", () => {
+  const r = evaluateClaim({ classification: "hardware", confidence: "high" }, sig({ confidence: "low", hardware_indicator: "low" }));
+  assert.equal(r.violations.length, 2);
+  assert.deepEqual(r.clamped, { classification: "inconclusive", confidence: "low" });
 });
