@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-06-18
+
+### Fixed
+- The packaged `.mcpb` failed to start in Claude Desktop with
+  `ERR_MODULE_NOT_FOUND: zod-to-json-schema` (the extension showed as
+  failed/disconnected). `zod-to-json-schema` is a runtime dependency of
+  `@modelcontextprotocol/sdk`, but the bundle's ignore list excluded it as if it
+  were dev-only tooling, so the shipped server died at startup. The dependency is
+  now bundled. The bug was invisible locally because the dev install has the full
+  dependency tree — only the packed bundle was missing it.
+
+### Changed
+- CI and the release workflow now smoke-test the **packed** `.mcpb` (extract → boot
+  the server → complete an MCP `initialize` handshake) before it is accepted/published,
+  so a bundle that cannot start can no longer ship. The previous smoke test booted the
+  raw `dist/` against the full dependency tree and therefore could not catch a runtime
+  dependency missing from the bundle.
+- Dropped a stray `testResults.xml` (Pester output) that was being packed into the bundle.
+
 ## [0.2.0] - 2026-06-18
 
 Hardening + capability release built on a multi-layer adversarial code review (and a
@@ -148,6 +167,7 @@ Initial release.
 - `collect_crash_evidence` output is not redacted in-session (analysis needs it);
   use `build_support_bundle` for external handoff.
 
-[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/baobab00/bsod-dx/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/baobab00/bsod-dx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/baobab00/bsod-dx/releases/tag/v0.1.0
