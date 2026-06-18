@@ -6,8 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool was
-removed; changes are additive or internal.
+## [0.2.0] - 2026-06-18
+
+Hardening + capability release built on a multi-layer adversarial code review (and a
+final adversarial review of the new work). No public tool was removed; changes are
+additive or internal. Adds the `validate_report` tool (6 tools total).
 
 ### Added
 - No-admin suspect-driver attribution (`derived_signals.suspect_drivers`): cross-references
@@ -145,5 +148,6 @@ Initial release.
 - `collect_crash_evidence` output is not redacted in-session (analysis needs it);
   use `build_support_bundle` for external handoff.
 
-[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/baobab00/bsod-dx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/baobab00/bsod-dx/releases/tag/v0.1.0

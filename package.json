@@ -1,6 +1,6 @@
 {
   "name": "bsod-dx",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Collects & analyzes Windows crash & hardware-error evidence (BSOD bugchecks, WHEA, boot timeline, minidumps). Read-only, no admin, no network. Local MCP server.",
   "type": "module",
   "bin": {

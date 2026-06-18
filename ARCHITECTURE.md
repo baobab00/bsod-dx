@@ -142,7 +142,7 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 ```
 src/
   index.ts                # MCP 서버 엔트리(stdio), 등록
-  tools/                  # 도구 5종
+  tools/                  # 도구 6종(collect/decode_whea/analyze_minidump/build_support_bundle/drill_down/validate_report)
   prompts/bsodTriage.ts   # 오케스트레이션 프롬프트
   resources/              # playbook(md), bugcheck-codes(json), whea-section-guids(json)
   ps/                     # PowerShell 수집기 + 공유 디코더(Cper.ps1)

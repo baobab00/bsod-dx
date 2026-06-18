@@ -11,7 +11,7 @@ const pkgPath = resolve(here, "..", "..", "package.json"); // <root>/package.jso
 
 let cached: string | null = null;
 
-/** The version string from package.json (e.g. "0.1.0"); "0.0.0" if unreadable. */
+/** The version string from package.json (e.g. "0.2.0"); "0.0.0" if unreadable. */
 export function serverVersion(): string {
   if (cached) return cached;
   try {
