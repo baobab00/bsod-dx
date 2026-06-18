@@ -84,7 +84,8 @@ System / Application 이벤트 로그, WMI/CIM, 레지스트리, Minidump
 - `evidence_basis`: 각 지표 점수가 어떤 카운트에서 나왔는지의 감사 가능한 근거 목록.
 - `caveats`: 신호를 신중히 읽어야 할 이유(부분 수집/타임아웃, 증거 빈약, 표본 분류 등).
 - `notes`: 위 판단의 근거가 되는 사실 관찰(영문). 호스트 LLM이 사용자 언어로 옮겨 리포트에 인용합니다.
-- `card`: 위 값들로 코드가 생성한 **평문 verdict 요약**(leaning · confidence+상한 · 지표 · 핵심 사실 · 첫 캐비엇). 호스트가 리포트를 이 카드로 시작한 뒤 스키마로 확장하도록 하는 사람-우선 스캐폴드(다른 필드를 초과하지 않음).
+- `suspect_drivers`: **무관리자 증거만으로 좁힌 드라이버 용의자**(GPU TDR 드라이버, CodeIntegrity 차단 이미지, 크래시 직전 변경된 드라이버)를 정규화 키로 dedup·교차참조한 목록. 같은 이름이 여러 소스에 나타나면 코로보레이션(예: TDR `nvlddmkm` + 차단 `nvlddmkm.sys` → 1건). admin 전용 미니덤프 없이도 범인 가설을 제시. 점수가 아니라 집계된 사실.
+- `card`: 위 값들로 코드가 생성한 **평문 verdict 요약**(leaning · confidence+상한 · 지표 · 핵심 사실 · 용의 드라이버 · 첫 캐비엇). 호스트가 리포트를 이 카드로 시작한 뒤 스키마로 확장하도록 하는 사람-우선 스캐폴드(다른 필드를 초과하지 않음).
 
 지표 산출 시 다음을 지킵니다. (1) 크래시가 전혀 없는 머신에서는 "최근 드라이버 변경"이나 "WHEA 부재" 같은 약한 소프트웨어 신호만으로 지표를 올리지 않습니다(게이팅). (2) 드라이버류 코드만 여러 개 섞여 있을 때는 하드웨어 지표를 올리지 않습니다(플레이북 의도와 일치). (3) WHEA 볼륨은 corrected+recoverable+fatal로 보고 수집 기간으로 정규화합니다. 또한 Windows 메모리 진단이 "오류"를 보고하면(확정적 테스트 실패) 단독으로 하드웨어 지표를 high로 올립니다.
 
@@ -102,6 +103,8 @@ WHEA-Logger 이벤트의 RawData에서 UEFI Common Platform Error Record를 직�
 - section descriptor: 0x80에서 시작해 72바이트 간격, SectionOffset은 +0x00(u32), SectionType GUID는 +0x10
 - Processor Generic section의 error type 바이트(section data +0x0A): 0=Unknown, 1=Cache, 2=TLB, 3=Bus, 4=Micro-arch
 - Memory section: ValidationBits(u64) +0x00, ErrorStatus(u64) +0x08, **PhysicalAddress(u64) +0x10** — 물리주소는 ValidationBits의 bit 1이 켜졌을 때만 유효
+
+디코더는 신뢰 불가 바이너리를 파싱해 "ground truth"를 만드는 환각 방지 코어라, 골든 픽스처(정상 케이스)에 더해 **퍼즈 테스트**(랜덤·절단·기형 바이트 400개 + SectionOffset 스윕)가 *적대적* 입력에서도 디코더가 던지지 않고 부품/물리주소를 날조하지 않음을 고정합니다.
 
 부품 분류는 최근 일부가 아니라 **수집 기간 내 전(全) 레코드를 섹션 단위로 집계**해 산출하며(`component_distribution` 예: `{cache: 590, memory: 2}`), 표본 상한을 넘으면 `classification_sampled`로 표시합니다. BSOD 시간 상관에 쓰는 원시 WHEA 타임스탬프가 상한(5000)을 넘어 잘리면 `correlation_times_sampled`로 표시해 signals가 "상관이 과소평가될 수 있음" 캐비엇을 답니다. 골든 CPER 바이트 픽스처(`test/Cper.Tests.ps1`, Pester)가 오프셋·분류·severity 계약을 고정합니다.
 
@@ -124,7 +127,7 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 
 설계상·환경상 남는 한계입니다. 숨기지 않고 출력과 문서에 드러냅니다.
 
-- **`analyze_minidump`는 기본(무관리자) 배포에서 제한적입니다.** `C:\Windows\Minidump\*.dmp`가 관리자 전용이라, 권한이 없으면 모듈/스택 분석 대신 typed `status`(`unavailable_no_admin` / `unavailable_no_debugger` / `unavailable_timeout` / `header_only` / `no_dump` / `analyzed_full`)와 권한 상승 복사 가이드(`suggestions`)를 반환합니다. BugCheck 코드/파라미터는 `collect_crash_evidence`가 이벤트 1001에서 무권한으로 제공하므로, 모듈/스택 detail이 없을 뿐 진단이 막히지는 않습니다. 깊은 덤프 분석을 무권한에서 가능케 하려면 별도의 명시적 권한 상승 컴패니언이 필요하며, 이는 의도적으로 보류된 범위입니다.
+- **`analyze_minidump`는 기본(무관리자) 배포에서 제한적입니다.** `C:\Windows\Minidump\*.dmp`가 관리자 전용이라, 권한이 없으면 모듈/스택 분석 대신 typed `status`(`unavailable_no_admin` / `unavailable_no_debugger` / `unavailable_timeout` / `header_only` / `no_dump` / `analyzed_full`)와 권한 상승 복사 가이드(`suggestions`)를 반환합니다. BugCheck 코드/파라미터는 `collect_crash_evidence`가 이벤트 1001에서 무권한으로 제공하고, `derived_signals.suspect_drivers`가 무관리자 신호(GPU TDR·CodeIntegrity 차단·최근 드라이버 변경)를 교차참조해 *드라이버 용의자 가설*까지 제시하므로, 모듈/스택 detail이 없을 뿐 진단이 막히지는 않습니다. 미니덤프 스택으로 범인을 *확정*하려면 별도의 명시적 권한 상승 컴패니언이 필요하며, 이는 의도적으로 보류된 범위입니다.
 - **결정론 신호의 임계값은 보정된 측정이 아니라 휴리스틱입니다.** `hardware_indicator`의 high≥4, WHEA 볼륨 임계(기간 정규화), 15분 상관 창 등은 레이블된 크래시 데이터셋이 없어 절대값이 검증되지 않았습니다. 대신 `confidence`(서버 계산 상한), `evidence_basis`(점수 근거), `caveats`, 그리고 크래시 게이팅으로 과신을 억제합니다. 신호는 사전확률(prior)로 읽고 항상 원증거와 함께 해석해야 합니다. 임계값은 이제 `DEFAULT_THRESHOLDS`로 중앙화·주입 가능하고 라벨 코퍼스 + `npm run calibrate` 민감도 스윕으로 변화를 추적하지만(위 "신호 임계값 보정"), 코퍼스가 합성·소규모인 동안에는 정확도가 아니라 의도 안정성 측정이며 실제 보정엔 트리아지된 실데이터가 필요합니다.
 - **세션 내 `collect_crash_evidence` 출력은 redaction되지 않습니다.** 분석에 필요하므로 PC명·보드·드라이버명·수집 에러 메시지가 호스트 LLM(및 트랜스크립트)으로 원문 전달됩니다. `decode_whea`/`analyze_minidump`/`drill_down`은 선택적 `redact`를 지원하고, 외부 전달은 `build_support_bundle`(텍스트 요약 redaction + 바이너리 누출 매니페스트)을 사용합니다.
 - **`confidence` 상한은 코드로 체크 가능하지만 하드 인터셉트는 아닙니다.** `validate_report` 도구가 초안 verdict를 새 수집으로 재도출한 상한과 비교해 초과분을 클램프하므로, 더 이상 "프롬프트 지시뿐"은 아닙니다. 다만 서버는 stdio 수집 전용이라 호스트의 최종 메시지를 볼 수 없어, validate_report를 호출하고 그 클램프를 적용하는 것은 여전히 호스트(또는 bsod-triage 프롬프트)의 책임입니다. 즉 갭이 "메커니즘 부재"에서 "호스트가 호출해야 함"으로 좁혀졌습니다.

@@ -413,6 +413,17 @@ export interface Storage {
 export type Indicator = "high" | "medium" | "low";
 export type Correlation = "strong" | "weak" | "none";
 
+/**
+ * A driver suspected from NO-ADMIN evidence (so the host can name a culprit even when
+ * the minidump — and thus the faulting module — is admin-only). Aggregated facts, not a
+ * verdict: `sources` lists which signals named it; >1 source is corroboration.
+ */
+export interface SuspectDriver {
+  name: string;
+  sources: string[];
+  detail?: string;
+}
+
 export interface DerivedSignals {
   distinct_bugcheck_codes: number;
   whea_present: boolean;
@@ -433,6 +444,12 @@ export interface DerivedSignals {
   notes: string[];
   /** Reasons to read the signals cautiously (partial collection, thin evidence, sampling). */
   caveats: string[];
+  /**
+   * Drivers suspected from no-admin evidence (GPU TDR, CodeIntegrity blocks, a recent
+   * driver change that precedes the crashes), cross-referenced and deduped. Lets the host
+   * name a likely driver culprit without the admin-only minidump. Aggregated facts.
+   */
+  suspect_drivers: SuspectDriver[];
   /**
    * Short, code-generated plain-text verdict summary (leaning, confidence+ceiling,
    * indicators, top facts, first caveat). A human-first scaffold the host can lead the

@@ -10,6 +10,15 @@ Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool 
 removed; changes are additive or internal.
 
 ### Added
+- No-admin suspect-driver attribution (`derived_signals.suspect_drivers`): cross-references
+  the driver-name signals available WITHOUT elevation — GPU TDR drivers, CodeIntegrity-blocked
+  images, and an onset-correlated recent driver change — deduped by normalized name (so a TDR
+  `nvlddmkm` and a blocked `nvlddmkm.sys` merge into one corroborated suspect). Lets the host
+  name a likely driver culprit even when the faulting module (minidump) is admin-only. Surfaced
+  in the verdict card and a note; aggregated facts, not a scored verdict.
+- CPER decoder fuzz tests (400 random/malformed buffers + a SectionOffset sweep) asserting the
+  decoder never throws and never fabricates a component or physical address — hardening the
+  anti-hallucination core against adversarial RawData.
 - `build_support_bundle` self-checks the redacted summary (verifyNoLeak): if a known
   local identifier or a raw email/IP/MAC/SID pattern survives, it forces `needs_review`
   and a "DO NOT SHARE" warning (including in the dry-run plan). Windows SIDs are now

@@ -243,6 +243,34 @@ test("GPU TDR and LiveKernelReports surface notes but do NOT change indicators",
   assert.ok(withTdr.notes.some((n) => /LiveKernelReports dump\(s\)/.test(n) && n.includes("WATCHDOG")));
 });
 
+test("suspect_drivers: cross-references no-admin signals and corroborates by normalized name", () => {
+  const t = "2026-06-10T12:00:00Z";
+  const s = computeSignals({
+    bugchecks: { total: 1, by_code: [{ code: "0x000000d1", name: "DRIVER_IRQL_NOT_LESS_OR_EQUAL", count: 1, first: t, last: t }], events: [] },
+    whea: { total: 0, by_day: [], decoded_sample: [], component_classification: "unknown" },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [{ device: "NVIDIA GeForce RTX 4080", version: "551.23", date: "2026-06-08T00:00:00Z" }] },
+    integrity: { codeintegrity_events_by_id: [], blocked_images: ["nvlddmkm.sys"] },
+    live_recovery: { gpu_tdr: { total: 3, recovered: 3, not_recovered: 0, first: null, last: null, drivers: ["nvlddmkm"] }, live_kernel_reports: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [t],
+    _raw_whea_times: [],
+  });
+  // "nvlddmkm" (TDR) and "nvlddmkm.sys" (CI block) MERGE into one corroborated suspect.
+  const nv = s.suspect_drivers.find((d) => d.name === "nvlddmkm");
+  assert.ok(nv, "nvlddmkm should be a suspect");
+  assert.deepEqual([...nv.sources].sort(), ["codeintegrity_block", "gpu_tdr"]);
+  // The recently-changed device that precedes the crash is a separate suspect.
+  assert.ok(s.suspect_drivers.some((d) => d.name.includes("NVIDIA GeForce") && d.sources.includes("recent_change_before_crash")));
+  assert.match(s.card, /suspect drivers:/);
+  assert.ok(s.notes.some((n) => /Suspect driver\(s\) from no-admin/.test(n) && n.includes("corroborated")));
+});
+
+test("suspect_drivers: empty when no no-admin driver signals are present", () => {
+  const s = computeSignals(load("clean.json"));
+  assert.deepEqual(s.suspect_drivers, []);
+});
+
 test("verdict card: code-derived plain-text summary reflects the indicators", () => {
   const hw = computeSignals(load("hardware-cache.json"));
   assert.match(hw.card, /VERDICT.*HARDWARE-leaning.*confidence high/i);

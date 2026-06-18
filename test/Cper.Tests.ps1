@@ -157,6 +157,48 @@ Describe 'Decode-CperRecord SectionOffset bounds (anti-fabrication)' {
   }
 }
 
+Describe 'Decode-CperRecord fuzz (adversarial / random RawData)' {
+  It 'never throws and never fabricates a component/address across random + malformed buffers' {
+    Get-Random -SetSeed 20260618 | Out-Null  # deterministic, reproducible
+    $valid = @('cache', 'memory', 'pcie', 'processor', 'firmware', 'platform', 'mixed', 'unknown')
+    for ($i = 0; $i -lt 400; $i++) {
+      $size = Get-Random -Minimum 0 -Maximum 420
+      $bytes = New-Object byte[] $size
+      for ($j = 0; $j -lt $size; $j++) { $bytes[$j] = [byte](Get-Random -Minimum 0 -Maximum 256) }
+      # Half the larger buffers get a VALID section GUID at a RANDOM (often out-of-bounds)
+      # SectionOffset, to hammer the anti-fabrication path with a real component type.
+      if ($size -ge 0xA0 -and ($i % 2 -eq 0)) {
+        [BitConverter]::GetBytes([uint16](Get-Random -Minimum 1 -Maximum 4)).CopyTo($bytes, 0x0A)
+        $g = if ($i % 4 -eq 0) { $script:MEM_GUID } else { $script:PROC_GENERIC_GUID }
+        ([Guid]$g).ToByteArray().CopyTo($bytes, 0x90)
+        [BitConverter]::GetBytes([uint32](Get-Random -Minimum 0 -Maximum 500)).CopyTo($bytes, 0x80)
+      }
+      $caught = $false; $dec = $null
+      try { $dec = Decode-CperRecord (New-CperEvent $bytes) } catch { $caught = $true }
+      $caught | Should -BeFalse -Because "Decode-CperRecord must never throw (size=$size, i=$i)"
+      if ($null -ne $dec) {
+        $dec.component | Should -BeIn $valid
+        foreach ($sec in @($dec.sections)) {
+          $sec.component | Should -BeIn $valid
+          if ($sec.decode_status -eq 'section_offset_out_of_bounds') {
+            $sec.component | Should -Be 'unknown'
+            $sec.memory_physical_address | Should -BeNullOrEmpty
+          }
+          # A physical address is only ever emitted when ValidationBits marked it valid.
+          if ($sec.memory_physical_address) { $sec.memory_valid | Should -BeTrue }
+        }
+      }
+    }
+  }
+
+  It 'never fabricates a memory physical address for any SectionOffset on a zeroed-data record' {
+    foreach ($off in 0, 0x10, 0x40, 0x80, 0xC0, 0xC8, 0xD0, 0xFF, 0x1000) {
+      $dec = Decode-CperRecord (New-CperEvent (New-OneSectionCperAt $script:MEM_GUID 2 ([uint32]$off)))
+      $dec.sections[0].memory_physical_address | Should -BeNullOrEmpty -Because "offset $off must not yield an address from zeroed/OOB data"
+    }
+  }
+}
+
 Describe 'Get-CperSeverityCode' {
   It 'extracts the severity code cheaply from the header' {
     Get-CperSeverityCode (New-CperEvent (New-MemoryCper 0x1000 $true 1)) | Should -Be 1

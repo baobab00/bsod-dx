@@ -89,7 +89,7 @@ claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 
 설계상·환경상의 제약입니다. 배경은 [ARCHITECTURE.md](ARCHITECTURE.md#알려진-제약)를 참고하세요.
 
-- **`analyze_minidump`는 관리자 권한이 없으면 제한적입니다.** `C:\Windows\Minidump`가 관리자 전용이라, 권한이 없으면 모듈·스택 분석 대신 상태값(`unavailable_no_admin` 등)과 권한 상승 복사 명령을 안내합니다. BugCheck 코드 자체는 `collect_crash_evidence`가 권한 없이 제공하므로 진단이 막히지는 않습니다.
+- **`analyze_minidump`는 관리자 권한이 없으면 제한적입니다.** `C:\Windows\Minidump`가 관리자 전용이라, 권한이 없으면 모듈·스택 분석 대신 상태값(`unavailable_no_admin` 등)과 권한 상승 복사 명령을 안내합니다. BugCheck 코드와 `derived_signals.suspect_drivers`(GPU TDR·CodeIntegrity 차단·최근 드라이버 변경을 교차참조한 무관리자 드라이버 용의자)는 `collect_crash_evidence`가 권한 없이 제공하므로, 스택 확정만 못 할 뿐 진단이 막히지는 않습니다.
 - **결정론 신호의 임계값은 휴리스틱입니다.** 레이블된 데이터셋이 없어 절대 기준은 보정되지 않았으며, `confidence`·`evidence_basis`·`caveats`와 크래시 게이팅으로 과신을 억제합니다. 지표는 참고용 사전확률로 보고 증거와 함께 해석하는 것이 좋습니다.
 - **`collect_crash_evidence` 출력은 세션 내에서 마스킹되지 않습니다.** 분석에 필요하므로 PC명·드라이버명 등이 호스트로 그대로 전달됩니다. 외부 전달이 목적이라면 마스킹과 누출 목록을 제공하는 `build_support_bundle`을 사용하세요.
 

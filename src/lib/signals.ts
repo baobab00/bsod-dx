@@ -12,6 +12,7 @@ import type {
   DerivedSignals,
   Indicator,
   RawCollection,
+  SuspectDriver,
 } from "./schema.js";
 import { parseBugcheckCode } from "./util.js";
 
@@ -423,6 +424,7 @@ export function computeSignals(
 
   // Driver-change <-> crash-onset correlation (temporal only, NOT causal): did
   // crashes begin shortly AFTER a driver was changed?
+  let onsetDriver: { device: string; detail: string } | null = null;
   if (hasCrash && bsodTimes.length > 0) {
     const firstBsod = bsodTimes[0]!;
     const onsetWindowMs = 14 * 24 * 60 * 60 * 1000;
@@ -433,6 +435,7 @@ export function computeSignals(
         const label = `${d.device ?? "a driver"}${d.version ? ` ${d.version}` : ""}`;
         notes.push(`Crashes began ~${days} day(s) after ${label} was changed — possible trigger (temporal, not proof)`);
         evidence_basis.push(`crash onset within ${days}d of driver change: ${label}`);
+        if (d.device) onsetDriver = { device: d.device, detail: `changed ~${days}d before the first crash` };
         break;
       }
     }
@@ -464,6 +467,43 @@ export function computeSignals(
 
   if (raw.timeline?.boot_loop_detected) notes.push("Boot-loop pattern detected");
 
+  // --- Suspect drivers (no-admin attribution) ---------------------------
+  // Cross-reference the driver-name signals available WITHOUT admin so the host can
+  // name a likely culprit even when the faulting module (minidump) is unreadable.
+  // Deduped by a normalized key (strip .sys/.dll/.exe + lowercase) so a TDR driver
+  // "nvlddmkm" and a CodeIntegrity-blocked "nvlddmkm.sys" merge into one corroborated
+  // suspect. These are aggregated FACTS surfaced for the host, not a scored verdict.
+  const suspects = new Map<string, { name: string; sources: Set<string>; details: string[] }>();
+  const addSuspect = (rawName: string, source: string, detail?: string): void => {
+    const name = (rawName ?? "").trim();
+    if (!name) return;
+    const key = name.toLowerCase().replace(/\.(sys|dll|exe)$/, "");
+    const display = name.replace(/\.(sys|dll|exe)$/i, "");
+    const e = suspects.get(key) ?? { name: display, sources: new Set<string>(), details: [] };
+    e.sources.add(source);
+    if (detail) e.details.push(detail);
+    suspects.set(key, e);
+  };
+  for (const d of raw.live_recovery?.gpu_tdr?.drivers ?? []) addSuspect(d, "gpu_tdr", "GPU timeout-recovery (TDR)");
+  for (const img of raw.integrity?.blocked_images ?? []) addSuspect(img, "codeintegrity_block", "blocked by CodeIntegrity");
+  if (onsetDriver) addSuspect(onsetDriver.device, "recent_change_before_crash", onsetDriver.detail);
+  const suspect_drivers: SuspectDriver[] = [...suspects.values()]
+    .sort((a, b) => b.sources.size - a.sources.size)
+    .map((e) => ({
+      name: e.name,
+      sources: [...e.sources],
+      ...(e.details.length ? { detail: [...new Set(e.details)].join("; ") } : {}),
+    }));
+  if (suspect_drivers.length > 0) {
+    const corroborated = suspect_drivers.filter((s) => s.sources.length > 1).map((s) => s.name);
+    const shown = suspect_drivers.slice(0, 5).map((s) => `${s.name} [${s.sources.join("+")}]`).join(", ");
+    notes.push(
+      `Suspect driver(s) from no-admin evidence: ${shown}` +
+        (corroborated.length ? ` — corroborated across sources: ${corroborated.join(", ")}` : "") +
+        ". Aggregated facts (TDR / CodeIntegrity block / recent change), not a confirmed culprit; confirm with an elevated minidump analysis.",
+    );
+  }
+
   // --- Plain-text verdict card (human-first, code-derived scaffold) ------
   const rank: Record<Indicator, number> = { low: 0, medium: 1, high: 2 };
   let lean: string;
@@ -486,6 +526,14 @@ export function computeSignals(
   ];
   if (factBits.length) cardLines.push(`facts: ${factBits.join("; ")}`);
   if (evidence_basis.length) cardLines.push(`why: ${evidence_basis.slice(0, 3).join("; ")}`);
+  if (suspect_drivers.length) {
+    cardLines.push(
+      `suspect drivers: ${suspect_drivers
+        .slice(0, 4)
+        .map((s) => (s.sources.length > 1 ? `${s.name} (${s.sources.length} sources)` : s.name))
+        .join(", ")}`,
+    );
+  }
   if (caveats.length) cardLines.push(`caveat: ${caveats[0]}`);
   const card = cardLines.join("\n");
 
@@ -499,6 +547,7 @@ export function computeSignals(
     evidence_basis,
     notes,
     caveats,
+    suspect_drivers,
     card,
   };
 }
