@@ -57,3 +57,12 @@ jobs:
 
       - name: Pack .mcpb (validates manifest + icon, lean bundle)
         run: npx -y @anthropic-ai/mcpb@2.1.2 pack
+
+      - name: Smoke-test the packed bundle (boot + MCP initialize)
+        shell: pwsh
+        # Boots the EXTRACTED .mcpb (not the raw dist) so a runtime dependency
+        # dropped by .mcpbignore/prune is caught here instead of at install time.
+        run: |
+          Copy-Item bsod-dx.mcpb bundle.zip -Force
+          Expand-Archive -Path bundle.zip -DestinationPath bundle-smoke -Force
+          node scripts/smoke-bundle.mjs bundle-smoke

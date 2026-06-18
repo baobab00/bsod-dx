@@ -56,6 +56,16 @@ jobs:
       - name: Pack .mcpb
         run: npx -y @anthropic-ai/mcpb@2.1.2 pack
 
+      - name: Smoke-test the packed bundle (boot + MCP initialize)
+        shell: pwsh
+        # Gate the release on the EXTRACTED .mcpb actually booting and completing an
+        # MCP initialize handshake — catches a runtime dep dropped by .mcpbignore/prune
+        # before a broken bundle is ever published.
+        run: |
+          Copy-Item bsod-dx.mcpb bundle.zip -Force
+          Expand-Archive -Path bundle.zip -DestinationPath bundle-smoke -Force
+          node scripts/smoke-bundle.mjs bundle-smoke
+
       - name: Name asset with version + compute SHA-256
         shell: pwsh
         env:

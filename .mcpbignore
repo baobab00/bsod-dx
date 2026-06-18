@@ -22,13 +22,16 @@ DATA-FLOW.md
 *.log
 *.tmp
 *.mcpb
+testResults.xml
 
 # Dev dependencies are also removed via `npm prune --omit=dev` before packing in
-# CI/release; these patterns slim a local `npm run pack` too. (Production deps are
-# only @modelcontextprotocol/sdk and zod — everything below is build/lint tooling.)
+# CI/release; these patterns slim a local `npm run pack` too. Everything below is
+# build/lint tooling that is NOT needed at runtime. DO NOT add a runtime dependency
+# of @modelcontextprotocol/sdk here — e.g. zod-to-json-schema is a *production* dep
+# of the SDK (server/zod-json-schema-compat.js imports it); excluding it makes the
+# packed server die at startup with ERR_MODULE_NOT_FOUND.
 node_modules/typescript/
 node_modules/tsx/
-node_modules/zod-to-json-schema/
 node_modules/@types/
 node_modules/.bin/
 # esbuild (pulled in by tsx) ships ~12MB of platform binaries; the lint toolchain
