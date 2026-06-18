@@ -18,6 +18,7 @@ tsconfig.json
 eslint.config.mjs
 CHANGELOG.md
 CONTRIBUTING.md
+DATA-FLOW.md
 *.log
 *.tmp
 *.mcpb

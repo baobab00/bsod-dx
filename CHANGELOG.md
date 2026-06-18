@@ -10,6 +10,10 @@ Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool 
 removed; changes are additive or internal.
 
 ### Added
+- DATA-FLOW.md documenting the source→stdio data path, and `test/no-network.test.mjs`
+  which statically asserts the "no network" guarantee: no network imports/`fetch`/
+  `WebSocket` in `src/`, no `Invoke-WebRequest`/`Net.WebClient`/`curl`/`wget`/etc. in the
+  PowerShell collectors, and no permissions grant in the manifest.
 - Non-fatal recovery collection (`live_recovery`): GPU TDR (Display events 4101/4102,
   with the driver name) and LiveKernelReports dumps — events the system survived without
   a BSOD, surfaced as notes (not scored).

@@ -116,7 +116,7 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 ## 안전 및 프라이버시 모델
 
 - 읽기 전용, 무관리자: 관리자 권한이 필요한 수집기는 기본 비활성이며, 권한이 없으면 오류가 아니라 graceful skip으로 처리하고 `collection_meta`에 사유를 기록합니다. 핵심 CIM(ComputerSystem/OperatingSystem) 결과가 null이거나 System 이벤트 로그 읽기가 실패하면 `collection_meta.errors`와 `system_log_ok`로 드러내, 정상(증거 없음) 머신과 수집이 degrade된 상태를 구분할 수 있게 합니다.
-- 무네트워크: manifest에 네트워크 권한을 선언하지 않습니다. 디버거 호출도 오프라인(cache 전용 symbol path)으로만 수행합니다. PowerShell I/O 레이어는 청크 경계의 멀티바이트(한글)를 StringDecoder로 보존하고, 셸의 LanguageMode를 프로브해 Constrained Language Mode/AppLocker를 감지하며, 타임아웃 시 프로세스 트리를 종료합니다.
+- 무네트워크: manifest에 네트워크 권한을 선언하지 않습니다. 디버거 호출도 오프라인(cache 전용 symbol path)으로만 수행합니다. 소스에 네트워크 import/`fetch`/`Invoke-WebRequest` 등이 없음을 `test/no-network.test.mjs`가 정적으로 단언하며, 데이터 경로 전체는 [DATA-FLOW.md](DATA-FLOW.md)에 추적되어 있습니다. PowerShell I/O 레이어는 청크 경계의 멀티바이트(한글)를 StringDecoder로 보존하고, 셸의 LanguageMode를 프로브해 Constrained Language Mode/AppLocker를 감지하며, 타임아웃 시 프로세스 트리를 종료합니다.
 - redaction: `build_support_bundle`은 기본적으로 텍스트 요약의 PII(PC명, 계정, 도메인, IP, email, MAC, 사용자 경로)를 마스킹하고 redaction 리포트를 함께 만듭니다. 머신 시리얼/UUID는 텍스트 요약에는 없지만 바이너리(`.nfo`/`.evtx`/`.dmp`)에는 들어 있고 이들은 마스킹할 수 없으므로, 번들의 누출 매니페스트가 파일별로 무엇이 노출되는지 SHA-256과 함께 명시합니다. staging 폴더는 성공·실패 모든 경로에서 `finally`로 정리합니다.
 - 보안 비활성화 금지: HVCI, VBS, Secure Boot 끄기, bcdedit 보안 변경, Driver Verifier, BIOS 플래시 등을 해결책으로 권고하지 않습니다. 불가피하게 언급할 때는 위험 경고와 함께 IT 경유로만 안내합니다.
 

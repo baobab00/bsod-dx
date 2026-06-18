@@ -1,0 +1,52 @@
+# Data flow & the "no network" guarantee
+
+bsod-dx is **read-only, no-admin, and no-network**. This document traces every byte:
+where data comes from, how it is processed, and where it goes — so the no-egress
+claim is auditable rather than asserted. The static guard `test/no-network.test.mjs`
+enforces the code-level parts below.
+
+## Sources → processing → sink
+
+```
+Windows (local only)                bsod-dx server (Node)            Host
+─────────────────────               ──────────────────────          ────────────
+System/Application event logs  ┐
+WMI / CIM (Win32_*, SMART)     ├─►  PowerShell collectors (.ps1)
+Registry (microcode, OS ver)   │     │  ConvertTo-Json -Compress
+Minidump headers / cdb         │     ▼  (child process stdout)
+LiveKernelReports, CodeIntegrity ┘  Node normalizes + computes
+                                     deterministic signals in TS
+                                          │  MCP (stdio)
+                                          ▼
+                                     Host LLM (Claude) ── renders the report to the user
+```
+
+- **Inputs** are all local: event logs, WMI/CIM, the registry, minidump files, and
+  (optionally, with a debugger present) `cdb`. Nothing is fetched.
+- **Processing** happens in a PowerShell child process (JSON to stdout) and in the Node
+  layer (normalization + `derived_signals`). No step opens a socket.
+- **The only sink is the host LLM over stdio.** The server has no other output channel.
+- **Nothing leaves the machine automatically.** The single artifact that *can* be shared
+  — the `build_support_bundle` .zip — is written locally, redacted, and accompanied by a
+  per-file SHA-256 + leak manifest; the **user** transmits it manually through a channel
+  they choose. The server never sends it anywhere.
+
+## How "no network" is enforced (not just intended)
+
+| Vector | Enforcement |
+|---|---|
+| Server code | No `http(s)`/`net`/`tls`/`dgram`/`fetch`/`WebSocket` import or call in `src/` — asserted by `test/no-network.test.mjs`. The MCP transport is **stdio**, not HTTP. |
+| PowerShell collectors | No `Invoke-WebRequest`/`Invoke-RestMethod`/`Net.WebClient`/`Start-BitsTransfer`/`curl`/`wget`/`DownloadString` — asserted by the same test. |
+| Debugger symbols | `cdb` runs offline: `-y cache*` (cache-only symbol path) + `-sins` (ignore `_NT_SYMBOL_PATH*`), and the child env scrubs `_NT_SYMBOL_PATH`/`_NT_ALT_SYMBOL_PATH`/`_NT_SYMBOL_SERVER`. A `srv*https://msdl…` symbol server can never be reached. |
+| Minidump path (SMB egress) | `analyze_minidump`'s `dump_path` is validated to a local, absolute, drive-letter `.dmp` path; UNC/device paths are rejected, so opening a dump cannot trigger an outbound SMB connection (and an NTLM credential leak). |
+| Manifest | Declares no network permission (no `permissions` block) — asserted by the test. |
+
+## Privacy boundary
+
+- In-session `collect_crash_evidence` output is **not** redacted (analysis needs the raw
+  identifiers) and flows only to the host over stdio.
+- For external sharing, `decode_whea` / `analyze_minidump` / `drill_down` accept `redact`,
+  and `build_support_bundle` masks text PII + emits a leak manifest. Binary artifacts
+  (`.evtx` / `.dmp` / `.nfo`) cannot be masked and are flagged as such.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the component design and the safety/privacy model.
