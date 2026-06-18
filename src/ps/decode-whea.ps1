@@ -64,12 +64,13 @@ foreach ($e in $events) {
   $dec = Decode-CperRecord $e
   if ($dec) {
     [void]$records.Add($dec)
-    # Section-level tally (see collect.ps1): reveals the real component spread
-    # even when each record spans multiple component sections.
-    foreach ($sec in $dec.sections) {
-      if ($sec.component -and $sec.component -ne 'unknown') {
-        $compTally[$sec.component] = ([int]$compTally[$sec.component]) + 1
-      }
+    # Per-record de-duped component tally (see collect.ps1): one record contributes
+    # +1 per distinct component, matching Decode-CperRecord's per-record semantics,
+    # so a single multi-descriptor record cannot dominate classification.
+    $recComps = @($dec.sections | ForEach-Object { if ($_.component) { "$($_.component)".Trim().ToLower() } } |
+        Where-Object { $_ -and $_ -ne 'unknown' } | Sort-Object -Unique)
+    foreach ($c in $recComps) {
+      $compTally[$c] = ([int]$compTally[$c]) + 1
     }
   }
 }

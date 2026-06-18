@@ -44,7 +44,7 @@ export interface CollectOutcome {
  * omitted — so a partial collection still yields facts instead of crashing the
  * tool with an uncaught TypeError.
  */
-function normalizeRaw(rawIn: RawCollection): RawCollection {
+export function normalizeRaw(rawIn: RawCollection): RawCollection {
   const raw = rawIn as RawCollection & Record<string, unknown>;
   const emptyStream = (): TimeStreamSummary => ({ count: 0, first: null, last: null });
 

@@ -76,8 +76,13 @@ function Decode-CperRecord($evt) {
     $xml = [xml]$evt.ToXml()
     $hex = ($xml.Event.EventData.Data | Where-Object { $_.Name -eq 'RawData' }).'#text'
     if (-not $hex) { return $null }
-    $b = [byte[]]::new($hex.Length / 2)
-    for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
+    # Floor the byte count: an odd-length (truncated/garbled) RawData must decode
+    # best-effort from its valid prefix, not throw on the final partial nibble and
+    # drop the whole record. [byte[]]::new($hex.Length/2) would banker's-round UP
+    # (e.g. 259/2 -> 130) and then Substring would overrun and throw.
+    $n = [int][math]::Floor($hex.Length / 2)
+    $b = [byte[]]::new($n)
+    for ($i = 0; $i -lt $n; $i++) { $b[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
     if ($b.Length -lt 0x80) { return $null }
 
     $sevCode = [int][BitConverter]::ToUInt32($b, 0x0C)   # CPER ErrorSeverity is u32
@@ -88,32 +93,45 @@ function Decode-CperRecord($evt) {
     $procEt = $null
     $comps = New-Object System.Collections.Generic.HashSet[string]
 
+    # Section data must begin AFTER the header (0x80) + the descriptor table
+    # (sc * 72 bytes). An offset that points earlier (e.g. 0, a common placeholder)
+    # would read header/descriptor bytes as section data and fabricate a physical
+    # address or a spurious component — so treat such a section as undecodable.
+    $dataStart = 0x80 + $sc * 72
     for ($s = 0; $s -lt $sc; $s++) {
       $d = 0x80 + $s * 72
       if ($d + 72 -gt $b.Length) { break }
       $so = [int][BitConverter]::ToUInt32($b, $d)
       $g = [Guid]::new([byte[]]($b[($d + 0x10)..($d + 0x1F)])).ToString().ToLower()
       $component = Get-CperComponentForGuid $g
+      $offsetOk = ($so -ge $dataStart -and $so -lt $b.Length)
 
-      $petName = $null; $physAddr = $null; $memValid = $null
+      $petName = $null; $physAddr = $null; $memValid = $null; $decodeStatus = $null
       if ($g -eq $script:CperProcGenericGuid) {
         # Processor Generic: refine cache vs processor via the error-type byte.
-        if ($so + 0x0B -le $b.Length) {
+        if ($offsetOk -and ($so + 0x0B -le $b.Length)) {
           $petName = $script:CperPetMap[[int]$b[$so + 0x0A]]
           if (-not $petName) { $petName = 'Unknown' }
           if (-not $procEt) { $procEt = $petName }
           $component = if ($petName -eq 'Cache error') { 'cache' } else { 'processor' }
+          [void]$comps.Add($component)
+        } else {
+          # Undecodable error-type byte: do NOT default to 'cache' (the most
+          # alarming verdict). Mark unknown so it cannot bias classification.
+          $component = 'unknown'; $decodeStatus = 'section_offset_out_of_bounds'
         }
-        [void]$comps.Add($component)
       } elseif ($component -eq 'memory') {
         # ValidationBits @ +0x00 (bit1 => PhysicalAddress valid); PhysicalAddress @ +0x10.
-        if ($so + 0x18 -le $b.Length) {
+        if ($offsetOk -and ($so + 0x18 -le $b.Length)) {
           $vb = [BitConverter]::ToUInt64($b, $so)
           $memValid = (($vb -band 0x2) -ne 0)
           if ($memValid) { $physAddr = ('0x{0:X}' -f [BitConverter]::ToUInt64($b, $so + 0x10)) }
+          [void]$comps.Add('memory')
+        } else {
+          $component = 'unknown'; $decodeStatus = 'section_offset_out_of_bounds'
         }
-        [void]$comps.Add('memory')
       } elseif ($component -ne 'unknown') {
+        # GUID-classified component (pcie/processor/firmware/...) — no section-data read.
         [void]$comps.Add($component)
       }
 
@@ -124,6 +142,7 @@ function Decode-CperRecord($evt) {
           processor_error_type    = $petName
           memory_physical_address = $physAddr
           memory_valid            = $memValid
+          decode_status           = $decodeStatus
         })
     }
 

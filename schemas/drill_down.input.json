@@ -18,6 +18,7 @@
         },
         "filter": {
           "type": "string",
+          "maxLength": 256,
           "description": "Case-insensitive substring filter applied to each record."
         },
         "limit": {
@@ -37,6 +38,13 @@
           "type": "boolean",
           "default": false,
           "description": "Mask PII (user paths, PC name, account, domain, IP/email/MAC) in the output for safe sharing. Diagnostic identifiers (driver/device names, GUIDs, addresses) are kept. Default false."
+        },
+        "time_window_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365,
+          "default": 30,
+          "description": "Scan the time-based streams (bugchecks/whea/timeline/codeintegrity) from the last N days, matching collect_crash_evidence so the two agree. 0 = all history. Inventory streams (drivers/hotfixes) are not time-windowed. Default 30."
         }
       },
       "required": [

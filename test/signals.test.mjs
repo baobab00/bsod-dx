@@ -153,3 +153,43 @@ test("timed-out collection lowers confidence and adds a caveat", () => {
   assert.ok(s.caveats.some((c) => c.toLowerCase().includes("timed out")));
   assert.notEqual(s.confidence, "high", "a partial collection must not stay high-confidence");
 });
+
+test("REGRESSION: a single BSOD coinciding with corrected WHEA is not 'strong' correlation nor hardware-high", () => {
+  // The dangerous over-trust path: one real crash + benign corrected WHEA in the
+  // 15-min window must NOT become hardware:high + confidence:high on a 1/1 ratio.
+  const t = "2026-06-10T12:00:00Z";
+  const s = computeSignals({
+    bugchecks: { total: 1, by_code: [{ code: "0x0000001e", name: "KMODE_EXCEPTION_NOT_HANDLED", count: 1, first: t, last: t }], events: [] },
+    whea: {
+      total: 3, by_day: [{ date: "2026-06-10", count: 3 }], decoded_sample: [], component_classification: "cache",
+      severity_summary: { corrected: 3, fatal: 0, recoverable: 0, info: 0, other: 0 },
+    },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [t],
+    _raw_whea_times: ["2026-06-10T11:50:00Z"],
+  });
+  assert.notEqual(s.whea_bsod_time_correlation, "strong", "a 1/1 coincidence must not be 'strong'");
+  assert.notEqual(s.hardware_indicator, "high", "corrected-only + single coincidence must not be hardware-high");
+});
+
+test("REGRESSION: an info-level WHEA day spike must not inflate the hardware volume score", () => {
+  const s = computeSignals({
+    bugchecks: { total: 1, by_code: [{ code: "0x0000001e", name: "KMODE_EXCEPTION_NOT_HANDLED", count: 1, first: null, last: null }], events: [] },
+    whea: {
+      total: 9999, by_day: [{ date: "2026-06-01", count: 9999 }], decoded_sample: [], component_classification: "unknown",
+      severity_summary: { corrected: 3, fatal: 0, recoverable: 0, info: 9996, other: 0 },
+    },
+    timeline: { boot_loop_detected: false },
+    changes: { recent_hotfixes: [], recent_drivers: [] },
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: 30, skipped: [], errors: [] },
+    _raw_bugcheck_times: [],
+    _raw_whea_times: [],
+  });
+  // actionable = 3 (corrected); the 9996 info records must not trigger the burst boost.
+  assert.ok(!s.evidence_basis.some((e) => /peak 9999/.test(e)), "must not report a peak exceeding actionable");
+  assert.equal(s.hardware_indicator, "low", "info-only WHEA spike must not push hardware up");
+});

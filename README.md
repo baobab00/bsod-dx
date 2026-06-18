@@ -97,14 +97,15 @@ claude mcp add bsod-dx -- node "<절대경로>/dist/index.js"
 npm install
 npm run build        # tsc 컴파일, ps/resources를 dist로 복사, manifest 버전 stamp
 npm run dev          # tsx watch
+npm run lint         # eslint (src TS + 테스트/스크립트 mjs)
 npm run inspect      # MCP Inspector로 수동 점검
-npm test             # node 테스트: signals / redact / util, 서버 스모크
+npm test             # node 테스트(test/**/*.test.mjs 자동 디스커버리): signals / redact / util / tools / 서버 스모크
 npm run test:ps      # Pester: CPER 디코더 골든 픽스처 (Windows)
 npm run test:all     # node와 Pester
 npm run schemas      # 도구 입력 스키마를 schemas/*.json 으로 export
 ```
 
-수집기는 PowerShell 자식 프로세스입니다(`pwsh` 7+ 우선, 없으면 `powershell.exe` 폴백). 모든 출력은 UTF-8 JSON으로 stdout에만 씁니다. CI는 [`ci.yml`](.github/workflows/ci.yml)(windows-latest)에서 typecheck·build·node·Pester·`.mcpb` pack을 검증하고, `v*` 태그를 푸시하면 체크섬을 동봉한 `.mcpb`를 GitHub Release로 발행합니다. 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
+수집기는 PowerShell 자식 프로세스입니다(`pwsh` 7+ 우선, 없으면 `powershell.exe` 폴백). 모든 출력은 UTF-8 JSON으로 stdout에만 씁니다. CI는 [`ci.yml`](.github/workflows/ci.yml)(windows-latest)에서 typecheck·lint·build·스키마 드리프트·node·Pester·`.mcpb` pack을 검증하고, `v*` 태그를 푸시하면 체크섬을 동봉한 `.mcpb`를 GitHub Release로 발행합니다. 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
 
 ## 라이선스
 

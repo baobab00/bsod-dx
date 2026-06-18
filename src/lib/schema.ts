@@ -72,6 +72,7 @@ export const decodeWheaInput = {
 export const analyzeMinidumpInput = {
   dump_path: z
     .string()
+    .max(4096)
     .optional()
     .describe(
       "Absolute path to a .dmp file. If omitted, the newest minidump in " +
@@ -131,6 +132,7 @@ export const drillDownInput = {
     .describe("Which evidence stream to page through raw records for."),
   filter: z
     .string()
+    .max(256)
     .optional()
     .describe("Case-insensitive substring filter applied to each record."),
   limit: z
@@ -147,6 +149,18 @@ export const drillDownInput = {
     .default(0)
     .describe("Records to skip from the start (for paging). Default 0."),
   redact: redactFlag,
+  time_window_days: z
+    .number()
+    .int()
+    .min(0)
+    .max(365)
+    .default(30)
+    .describe(
+      "Scan the time-based streams (bugchecks/whea/timeline/codeintegrity) from " +
+        "the last N days, matching collect_crash_evidence so the two agree. " +
+        "0 = all history. Inventory streams (drivers/hotfixes) are not " +
+        "time-windowed. Default 30.",
+    ),
 };
 
 export type DrillDownStream = (typeof drillDownStreams)[number];
@@ -220,6 +234,8 @@ export interface WheaDecodedSection {
   processor_error_type?: string | null;
   memory_physical_address?: string | null;
   memory_valid?: boolean;
+  /** Set when a section could not be decoded (e.g. SectionOffset out of bounds). */
+  decode_status?: string | null;
 }
 
 export interface WheaDecodedRecord {
@@ -255,6 +271,8 @@ export interface Whea {
   classified_records?: number;
   /** true when total exceeded the classify cap and classification used a recent sample. */
   classification_sampled?: boolean;
+  /** true when raw WHEA timestamps for BSOD-correlation were capped (correlation may be partial). */
+  correlation_times_sampled?: boolean;
   /** severity tallies across all in-window records (deterministic, code-counted). */
   severity_summary?: WheaSeveritySummary;
 }
@@ -346,8 +364,12 @@ export interface DerivedSignals {
   hardware_indicator: Indicator;
   driver_indicator: Indicator;
   /**
-   * Server-computed confidence in the overall hardware/driver verdict. The host
-   * LLM MUST NOT report a confidence higher than this; it may go lower.
+   * Server-computed confidence in the overall hardware/driver verdict. This is an
+   * ADVISORY ceiling: the bsod-triage prompt instructs the host LLM not to report
+   * a higher confidence (it may go lower) and to echo this value so any overstep is
+   * visible. A stdio collect-only server cannot see the host's report, so it cannot
+   * mechanically enforce the ceiling — treat it as a strong instruction, not a hard
+   * guarantee. (A future validate_report tool could make it enforceable.)
    */
   confidence: Indicator;
   /** The exact counted facts each indicator point was derived from (auditable). */
@@ -368,6 +390,8 @@ export interface CollectionMeta {
   time_window_days: number;
   shell?: string | null;
   collector_version?: string;
+  /** Whether the System event log was actually readable (vs. simply empty). */
+  system_log_ok?: boolean;
   skipped: SkippedCollector[];
   errors: string[];
   timed_out?: boolean;

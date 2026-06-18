@@ -22,23 +22,74 @@ export interface RedactionReport {
 }
 
 // Bounded quantifiers everywhere — unbounded `+` over a dot-containing class
-// backtracks quadratically (ReDoS) on long dotted/path-like runs.
-const EMAIL = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}\b/g;
+// backtracks quadratically (ReDoS) on long dotted/path-like runs. The local part
+// and domain labels accept Unicode letters/digits (\p{L}\p{N}, `u` flag) so
+// internationalized addresses are masked too; the lookbehind/lookahead replace
+// `\b` (which is ASCII-only and unreliable next to Unicode).
+const EMAIL =
+  /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){0,8}\.[\p{L}]{2,24}(?![\p{L}\p{N}-])/gu;
+// Intranet / single-label address with no dotted TLD (e.g. jdoe@FILESRV01),
+// applied AFTER the TLD form above so a real foo@bar.com is already masked. The
+// lookahead forbids a following `.` (that would be a TLD address) and the
+// lookbehind forbids a preceding `@`/local-part char so we never start mid-token.
+// The host side must contain at least one letter ((?=[\p{L}\p{N}-]*\p{L})): this
+// masks real single-label hosts (jdoe@FILESRV01) while NOT eating x86 stdcall-
+// decorated stack symbols like `_KeBugCheckEx@20` (a digits-only suffix), which
+// are diagnostic data that appears in redactable cdb stack frames.
+const EMAIL_INTRANET =
+  /(?<![\p{L}\p{N}._%+@-])[\p{L}\p{N}._%+-]{1,64}@(?=[\p{L}\p{N}-]*\p{L})[\p{L}\p{N}-]{2,63}(?![\p{L}\p{N}.@-])/gu;
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 // IPv6 including compressed `::` forms. Avoids matching HH:MM:SS timestamps:
 // the full form requires >=6 colons, and the compressed forms require a literal
 // `::`. All quantifiers bounded.
 const IPV6 =
   /\b(?:[A-Fa-f0-9]{1,4}:){6,7}[A-Fa-f0-9]{1,4}\b|(?<![\w:])(?:[A-Fa-f0-9]{1,4}:){0,7}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,7})?|(?<![\w:])::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,7})?/g;
+// MAC: colon/hyphen-separated (AA:BB:.. / AA-BB-..) and Cisco dotted (aabb.ccdd.eeff).
 const MAC = /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g;
+const MAC_DOTTED = /\b(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}\b/g;
 const UNC = /\\\\[A-Za-z0-9._$-]+/g;
-const USER_PATH_BACK = /([A-Za-z]:\\Users\\)([^\\/"<>|:*?\r\n]+)/g;
-const USER_PATH_FWD = /(\/Users\/)([^/"<>|:*?\r\n]+)/g;
-// Volume-relative user paths that have no drive letter, e.g.
-// \Device\HarddiskVolume3\Users\jdoe\... — common in CodeIntegrity / kernel logs.
-const USER_PATH_DEVICE = /(\\Device\\[A-Za-z0-9.]+\\Users\\)([^\\/"<>|:*?\r\n]+)/g;
+// A single case-insensitive matcher for every "...\Users\<name>" / ".../Users/<name>"
+// form: drive-letter (C:\Users\), forward-slash (/Users/), volume-relative
+// (\Device\HarddiskVolume3\Users\), bare drive-relative (\Users\), and — because
+// it runs AFTER the UNC host mask — the trailing share path \\HOST\Users\<name>.
+// The leading separator means it never fires on the bare word "Users" in prose.
+const USER_PATH = /([\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^\\/"<>|:*?\r\n]+)/g;
 
-const SENSITIVE_KEY = /serial|serialnumber|uuid|macaddress|ipaddress/i;
+// Object keys whose VALUE is sensitive regardless of its format — so a raw serial
+// / SID / bare-hex MAC that no value-regex would catch is still masked. Keys are
+// normalized (separators stripped, lowercased) so snake_case `ip_address`,
+// kebab `mac-address`, and camelCase `ipAddress` are all treated the same. Long
+// unambiguous tokens match as a substring; short/ambiguous ones (ip, mac, sid,
+// account, upn) must equal the whole normalized key, so innocent keys like
+// `description` ("...rip...") or `group_name` ("...upn...") are never eaten.
+// Note: bare `ip`/`mac` keys are deliberately NOT here — their values flow through
+// the typed IPv4/IPv6/MAC value-regexes, which emit a more informative token
+// ([REDACTED:ipv4]) than a blanket [REDACTED]. The flagged snake_case leak
+// (ip_address / mac_address) is covered by the ipaddress/macaddress substrings.
+const SENSITIVE_KEY_SUBSTRINGS = [
+  "serial",
+  "uuid",
+  "macaddress",
+  "ipaddress",
+  "ipv4address",
+  "ipv6address",
+  "hostname",
+  "computername",
+  "username",
+  "accountname",
+  "useraccount",
+  "machineid",
+  "machineguid",
+  "biosguid",
+  "emailaddress",
+  "email",
+];
+const SENSITIVE_KEY_EXACT = new Set(["sid", "account", "upn"]);
+function isSensitiveKey(key: string): boolean {
+  const k = key.replace(/[_-]/g, "").toLowerCase();
+  if (SENSITIVE_KEY_EXACT.has(k)) return true;
+  return SENSITIVE_KEY_SUBSTRINGS.some((t) => k.includes(t));
+}
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -59,23 +110,24 @@ function redactString(input: string, ctx: RedactionContext, counter: Counter): s
     counter.bump("email");
     return "[REDACTED:email]";
   });
+  out = out.replace(EMAIL_INTRANET, () => {
+    counter.bump("email");
+    return "[REDACTED:email]";
+  });
   out = out.replace(UNC, () => {
     counter.bump("unc_host");
     return "\\\\[REDACTED:host]";
   });
-  out = out.replace(USER_PATH_BACK, (_m, p1: string) => {
-    counter.bump("user_path");
-    return `${p1}[REDACTED:user]`;
-  });
-  out = out.replace(USER_PATH_FWD, (_m, p1: string) => {
-    counter.bump("user_path");
-    return `${p1}[REDACTED:user]`;
-  });
-  out = out.replace(USER_PATH_DEVICE, (_m, p1: string) => {
+  // Runs AFTER UNC so the trailing \\HOST\Users\<name> username is also masked.
+  out = out.replace(USER_PATH, (_m, p1: string) => {
     counter.bump("user_path");
     return `${p1}[REDACTED:user]`;
   });
   out = out.replace(MAC, () => {
+    counter.bump("mac");
+    return "[REDACTED:mac]";
+  });
+  out = out.replace(MAC_DOTTED, () => {
     counter.bump("mac");
     return "[REDACTED:mac]";
   });
@@ -96,7 +148,10 @@ function redactString(input: string, ctx: RedactionContext, counter: Counter): s
     [ctx.userName, "[REDACTED:user]", "account"],
     [ctx.domain, "[REDACTED:domain]", "domain"],
   ] as const) {
-    if (key && key.length >= 2) {
+    // Whole-word, but require >=3 chars: a 2-char NetBIOS domain like "IT" matched
+    // as a bare word would mask every "IT" in prose. Short identifiers are still
+    // caught when they appear in a sensitive keyed field (isSensitiveKey).
+    if (key && key.length >= 3) {
       const re = new RegExp(`\\b${escapeRegExp(key)}\\b`, "gi");
       out = out.replace(re, () => {
         counter.bump(cat);
@@ -111,7 +166,7 @@ function redactString(input: string, ctx: RedactionContext, counter: Counter): s
 
 function redactValue(value: unknown, ctx: RedactionContext, counter: Counter, key?: string): unknown {
   if (typeof value === "string") {
-    if (key && SENSITIVE_KEY.test(key)) {
+    if (key && isSensitiveKey(key)) {
       counter.bump("sensitive_field");
       return "[REDACTED]";
     }
@@ -171,6 +226,20 @@ export function redactToolResult<T>(
   if (!on) return { value: obj, redaction: null };
   const { value, report } = redactObject(obj, contextFromEnv());
   return { value, redaction: report };
+}
+
+/**
+ * Merge an optional redaction report into a tool's result object under a RESERVED
+ * key (`redaction_report`) so it can never collide with a collector data field —
+ * unlike spreading a bare `redaction` key into the data namespace. Returns the
+ * value unchanged when redaction is off. Shared by every detail tool for a
+ * consistent output shape.
+ */
+export function withRedaction<T extends object>(
+  value: T,
+  redaction: RedactionReport | null,
+): T | (T & { redaction_report: RedactionReport }) {
+  return redaction ? { ...value, redaction_report: redaction } : value;
 }
 
 /** Gather the local machine identifiers used to seed redaction. */

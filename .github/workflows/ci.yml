@@ -29,11 +29,20 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      - name: Lint
+        run: npm run lint
+
       - name: Build (compile + copy assets + stamp version)
         run: npm run build
 
-      - name: Node tests (signals / redact / util / server smoke)
-        run: node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs test/server.test.mjs
+      - name: Schemas up to date (no drift)
+        shell: pwsh
+        run: |
+          npm run schemas
+          git diff --exit-code schemas/
+
+      - name: Node tests (auto-discovered test/**/*.test.mjs, fails if none)
+        run: node scripts/run-tests.mjs
 
       - name: Install Pester 5
         shell: pwsh
@@ -47,4 +56,4 @@ jobs:
         run: npm prune --omit=dev
 
       - name: Pack .mcpb (validates manifest + icon, lean bundle)
-        run: npx -y @anthropic-ai/mcpb pack
+        run: npx -y @anthropic-ai/mcpb@2.1.2 pack

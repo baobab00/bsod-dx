@@ -21,11 +21,12 @@
     "build": "tsc && node scripts/copy-assets.mjs && node scripts/sync-version.mjs",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "inspect": "npx -y @modelcontextprotocol/inspector node dist/index.js",
-    "prepack": "node scripts/sync-version.mjs",
+    "inspect": "npx -y @modelcontextprotocol/inspector@0.22.0 node dist/index.js",
+    "prepack": "npm run build",
     "prepublishOnly": "npm run build",
-    "pack": "npm run build && npx -y @anthropic-ai/mcpb pack",
-    "test": "npm run build && node --test test/signals.test.mjs test/redact.test.mjs test/util.test.mjs test/server.test.mjs",
+    "pack": "npm run build && npx -y @anthropic-ai/mcpb@2.1.2 pack",
+    "lint": "eslint .",
+    "test": "npm run build && node scripts/run-tests.mjs",
     "test:ps": "pwsh -NoProfile -Command \"Invoke-Pester -Path test -CI\"",
     "test:all": "npm test && npm run test:ps",
     "schemas": "npm run build && node scripts/export-schemas.mjs"
@@ -46,9 +47,13 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.19.21",
+    "eslint": "^10.5.0",
+    "globals": "^17.6.0",
     "tsx": "^4.16.0",
     "typescript": "^5.5.0",
+    "typescript-eslint": "^8.61.1",
     "zod-to-json-schema": "3.25.2"
   }
 }

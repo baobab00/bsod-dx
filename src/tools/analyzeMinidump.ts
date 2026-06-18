@@ -1,11 +1,12 @@
 // Tool: analyze_minidump
 // Summarizes a kernel minidump via cdb/WinDbg if present, else reads the
 // bugcheck from the dump header. Enriches the bugcheck name from the lookup.
+import { win32 as winPath } from "node:path";
 import { psScript } from "../lib/paths.js";
 import { platformGuard } from "../lib/platform.js";
 import { runPowerShellJson } from "../lib/powershell.js";
 import { bugcheckEntry, bugcheckName } from "../lib/lookup.js";
-import { redactToolResult } from "../lib/redact.js";
+import { redactToolResult, withRedaction } from "../lib/redact.js";
 import { jsonError, jsonResult, toArray } from "../lib/util.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
@@ -13,6 +14,41 @@ export interface AnalyzeMinidumpArgs {
   dump_path?: string;
   all: boolean;
   redact: boolean;
+}
+
+/**
+ * Validate a caller-supplied dump_path. The host LLM chooses tool arguments, so
+ * an untrusted/prompt-injected value must not be able to (a) open a UNC path
+ * (Windows would initiate an outbound SMB connection and auto-authenticate with
+ * the user's NTLM credentials — a no-network violation + credential-leak vector),
+ * (b) open a device-namespace path (\\?\, \\.\), or (c) point at a non-.dmp file.
+ * Only a local, absolute, drive-letter .dmp path is accepted.
+ */
+export function validateDumpPath(input: string): { ok: true; path: string } | { ok: false; error: string } {
+  const p = input.trim();
+  if (!p) return { ok: false, error: "dump_path is empty." };
+  // Reject UNC and device/namespace paths: \\server\share, //server/share, \\?\, \\.\
+  if (/^[\\/]{2}/.test(p)) {
+    return {
+      ok: false,
+      error: "dump_path must be a local path; UNC/network paths (\\\\host\\share) are not allowed.",
+    };
+  }
+  // Require a Windows drive-letter absolute path (also excludes drive-relative C:foo).
+  if (!/^[A-Za-z]:[\\/]/.test(p) || !winPath.isAbsolute(p)) {
+    return {
+      ok: false,
+      error: "dump_path must be an absolute local path with a drive letter, e.g. C:\\Windows\\Minidump\\x.dmp.",
+    };
+  }
+  // No path-traversal segments.
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(p)) {
+    return { ok: false, error: "dump_path must not contain '..' path segments." };
+  }
+  if (!/\.dmp$/i.test(p)) {
+    return { ok: false, error: `dump_path must point to a .dmp file (got: ${input}).` };
+  }
+  return { ok: true, path: p };
 }
 
 interface BatchBugcheck {
@@ -46,6 +82,7 @@ interface MinidumpRaw {
   timed_out?: boolean;
   // batch mode
   dumps_analyzed?: number;
+  timed_out_dumps?: number;
   per_dump?: Array<Record<string, unknown>>;
   by_module?: Array<{ module: string; count: number }>;
   by_bugcheck?: BatchBugcheck[];
@@ -56,20 +93,22 @@ export async function analyzeMinidump(args: AnalyzeMinidumpArgs): Promise<CallTo
   const unsupported = platformGuard();
   if (unsupported) return jsonError({ ok: false, code: "UNSUPPORTED_OS", ...unsupported });
 
-  // Path guard: only accept .dmp files. The header parser would otherwise open
-  // any path the caller supplies; require the crash-dump extension so the tool
-  // can't be pointed at arbitrary files.
-  if (args.dump_path && !/\.dmp$/i.test(args.dump_path.trim())) {
-    return jsonError({
-      ok: false,
-      code: "INVALID_DUMP_PATH",
-      error: `dump_path must point to a .dmp file (got: ${args.dump_path}).`,
-    });
+  // Path guard: a caller-supplied dump_path must be a local, absolute, drive-letter
+  // .dmp path. Rejecting UNC/device paths here is the primary defense against a
+  // forced outbound SMB connection (NTLM credential theft) from a tool that is
+  // advertised as read-only and no-network. The PS layer mirrors this guard.
+  let validatedDumpPath: string | undefined;
+  if (args.dump_path !== undefined) {
+    const check = validateDumpPath(args.dump_path);
+    if (!check.ok) {
+      return jsonError({ ok: false, code: "INVALID_DUMP_PATH", error: check.error });
+    }
+    validatedDumpPath = check.path;
   }
 
   const psArgs: string[] = [];
   if (args.all) psArgs.push("-All");
-  else if (args.dump_path) psArgs.push("-DumpPath", args.dump_path);
+  else if (validatedDumpPath) psArgs.push("-DumpPath", validatedDumpPath);
 
   // cdb is slow; batch runs it over several dumps, so allow a longer budget.
   const res = await runPowerShellJson<MinidumpRaw>(psScript("analyze-minidump.ps1"), psArgs, {
@@ -105,5 +144,5 @@ export async function analyzeMinidump(args: AnalyzeMinidumpArgs): Promise<CallTo
   }
 
   const { value, redaction } = redactToolResult(d, args.redact);
-  return jsonResult(redaction ? { ...value, redaction } : value);
+  return jsonResult(withRedaction(value, redaction));
 }

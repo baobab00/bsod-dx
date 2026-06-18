@@ -4,7 +4,7 @@ import { psScript } from "../lib/paths.js";
 import { platformGuard } from "../lib/platform.js";
 import { runPowerShellJson } from "../lib/powershell.js";
 import { bugcheckName } from "../lib/lookup.js";
-import { redactToolResult } from "../lib/redact.js";
+import { redactToolResult, withRedaction } from "../lib/redact.js";
 import type { DrillDownStream } from "../lib/schema.js";
 import { jsonError, jsonResult, toArray } from "../lib/util.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -15,6 +15,7 @@ export interface DrillDownArgs {
   limit: number;
   offset: number;
   redact: boolean;
+  time_window_days: number;
 }
 
 interface DrillDownRaw {
@@ -40,6 +41,8 @@ export async function drillDown(args: DrillDownArgs): Promise<CallToolResult> {
     String(args.limit),
     "-Offset",
     String(args.offset),
+    "-TimeWindowDays",
+    String(args.time_window_days),
   ];
   if (args.filter) psArgs.push("-Filter", args.filter);
 
@@ -68,5 +71,5 @@ export async function drillDown(args: DrillDownArgs): Promise<CallToolResult> {
   }
 
   const { value, redaction } = redactToolResult(d, args.redact);
-  return jsonResult(redaction ? { ...value, redaction } : value);
+  return jsonResult(withRedaction(value, redaction));
 }

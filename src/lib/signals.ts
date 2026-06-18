@@ -13,6 +13,7 @@ import type {
   Indicator,
   RawCollection,
 } from "./schema.js";
+import { parseBugcheckCode } from "./util.js";
 
 // Bugcheck codes that, per the playbook (§3), lean hardware. 0x20001
 // (HYPERVISOR_ERROR) only counts as a hardware signal when WHEA is also present
@@ -42,13 +43,6 @@ const WHEA_VOLUME_HIGH = 50; // sustained corrected/recoverable count -> strong 
 const WHEA_BURST_PER_DAY = 20; // a single-day burst is an acute signal even at lower totals
 const WHEA_MIN_FOR_COMPONENT = 5; // below this, a decoded component is too thin to score
 
-/** Parse a bugcheck code to a number, hex-aware and consistent with util.ts. */
-function codeNum(code: string): number | null {
-  const t = code.trim().toLowerCase();
-  const n = t.startsWith("0x") ? Number(t) : parseInt(t, 16);
-  return Number.isFinite(n) ? n : null;
-}
-
 function parseTimes(times: string[] | undefined): number[] {
   if (!times) return [];
   const out: number[] = [];
@@ -73,7 +67,10 @@ function computeCorrelation(
     if (has) hits++;
   }
   const fraction = hits / bsodTimes.length;
-  const level: Correlation = fraction >= 0.5 ? "strong" : fraction > 0 ? "weak" : "none";
+  // A ratio over a denominator of 1 is coincidence, not correlation: require at
+  // least 2 BSODs AND 2 WHEA-preceded hits before calling a correlation 'strong'.
+  const strong = fraction >= 0.5 && bsodTimes.length >= 2 && hits >= 2;
+  const level: Correlation = strong ? "strong" : fraction > 0 ? "weak" : "none";
   return { level, hits, total: bsodTimes.length };
 }
 
@@ -117,7 +114,7 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
 
   // Categorize present codes.
   const presentNums = byCode
-    .map((c) => ({ ...c, num: codeNum(c.code) }))
+    .map((c) => ({ ...c, num: parseBugcheckCode(c.code) }))
     .filter((c): c is typeof c & { num: number } => c.num !== null);
   const hardwareHits = presentNums.filter(
     (c) => HARDWARE_CODES.has(c.num) || (wheaPresent && HARDWARE_CODES_WITH_WHEA.has(c.num)),
@@ -125,8 +122,12 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
   const driverHits = presentNums.filter((c) => DRIVER_CODES.has(c.num));
   // Distinct codes that are NOT driver-class — only these justify the
   // "mixed codes -> hardware" inference (a single flaky driver can emit several
-  // distinct driver codes, which must not inflate the HARDWARE score).
-  const distinctNonDriver = presentNums.filter((c) => !DRIVER_CODES.has(c.num)).length;
+  // distinct driver codes, which must not inflate the HARDWARE score). De-duped by
+  // normalized numeric code so differently-formatted rows for the same code (e.g.
+  // "0x1a"/"0x1A") cannot inflate the boost.
+  const distinctNonDriver = new Set(
+    presentNums.filter((c) => !DRIVER_CODES.has(c.num)).map((c) => c.num),
+  ).size;
 
   // Dominant code (by count) for "same code repeated" reasoning.
   const dominant = [...presentNums].sort((a, b) => b.count - a.count)[0];
@@ -135,7 +136,11 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
 
   // WHEA actionable volume (info-level records are noise) + daily burst.
   const actionable = sev ? sev.corrected + sev.recoverable + sev.fatal : wheaPresent ? wheaTotal : 0;
-  const maxDaily = (whea?.by_day ?? []).reduce((m, d) => Math.max(m, d.count ?? 0), 0);
+  // by_day counts ALL WHEA records incl. info-level noise. Cap the daily peak at the
+  // actionable total so an info-only spike can't trigger the burst boost or print a
+  // "peak N/day" exceeding the actionable count (a self-contradictory evidence line).
+  const rawMaxDaily = (whea?.by_day ?? []).reduce((m, d) => Math.max(m, d.count ?? 0), 0);
+  const maxDaily = Math.min(rawMaxDaily, actionable);
   const perDay = actionable / windowDays;
   const highVolume = actionable >= WHEA_VOLUME_HIGH || maxDaily >= WHEA_BURST_PER_DAY;
 
@@ -193,7 +198,22 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
     );
   }
 
-  const hardware_indicator = indicatorFromScore(hw, 4, 2);
+  let hardware_indicator = indicatorFromScore(hw, 4, 2);
+  // Corrected-only WHEA (no uncorrectable/recoverable fault, no failed memtest, no
+  // sustained volume/burst) must not reach hardware 'high' on correlation alone —
+  // corrected errors are common on healthy CPUs. memDiagErrors (a definitive test
+  // failure) and fatal/recoverable severity still justify high.
+  if (
+    hardware_indicator === "high" &&
+    !memDiagErrors &&
+    (!sev || (sev.fatal === 0 && sev.recoverable === 0)) &&
+    !highVolume
+  ) {
+    hardware_indicator = "medium";
+    caveats.push(
+      "Hardware indicator rests on corrected-only WHEA (no uncorrectable/recoverable error, no failed memory test, no sustained volume/burst) — capped at medium.",
+    );
+  }
 
   // --- Driver score -----------------------------------------------------
   let drv = 0;
@@ -246,6 +266,14 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
       `WHEA component classification used a recent sample of ${whea.classified_records ?? "?"} of ${wheaTotal} records.`,
     );
   }
+  if (whea?.correlation_times_sampled) {
+    // The raw WHEA timestamps feeding the BSOD time-correlation were capped to the
+    // most recent set, so older clustering may be invisible — the correlation is a
+    // lower bound, not a complete picture.
+    caveats.push(
+      "Raw WHEA timestamps for BSOD correlation were capped (older records dropped); the time correlation may understate clustering across the full window.",
+    );
+  }
   if (wheaPresent && !hasCrash) {
     caveats.push(
       "WHEA hardware errors are present but no BSOD/bugcheck was recorded in the window; corrected errors can accumulate without a crash — treat as a watch item.",
@@ -253,6 +281,13 @@ export function computeSignals(raw: RawCollection): DerivedSignals {
   }
   if (!hasCrash && !wheaPresent) {
     caveats.push("No crashes and no WHEA errors in the window; there is nothing to diagnose.");
+  }
+  // Indicator thresholds are unvalidated heuristics (no labeled dataset); when any
+  // indicator is high, tell the host to treat it as a prior, not a measurement.
+  if (hardware_indicator === "high" || driver_indicator === "high") {
+    caveats.push(
+      "Indicators use unvalidated heuristic thresholds; treat them as a prior and verify against the raw evidence_basis.",
+    );
   }
 
   // --- Notes (factual observations, English; LLM localizes the report) -

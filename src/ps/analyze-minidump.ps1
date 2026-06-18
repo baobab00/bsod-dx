@@ -34,6 +34,11 @@ function Add-Skip([string]$c, [string]$r) { [void]$skipped.Add([ordered]@{ colle
 
 $ELEVATION_HINT = 'Minidumps are admin-readable only; bugcheck code/parameters are available from collect_crash_evidence (event 1001) without elevation. For module/stack analysis, run elevated with WinDbg/cdb installed.'
 $MINIDUMP_DIR = 'C:\Windows\Minidump'
+# Batch timing: keep the WHOLE batch comfortably under the Node-side 240s budget so
+# a slow batch returns the dumps already analyzed instead of being tree-killed (which
+# would lose every result). Per-dump cap * MaxBatch must also fit under the budget.
+$BATCH_PER_DUMP_MS = 30000   # cdb cap per dump in batch mode (5 x 30s = 150s)
+$BATCH_BUDGET_MS = 200000    # overall batch wall-clock cap (< Node's 240s)
 
 $isAdmin = $false
 try {
@@ -91,19 +96,30 @@ function Match-One([string]$text, [string]$pattern) {
   return $null
 }
 
-# Run cdb offline (cache-only symbols => no network) and parse the summary.
+# Run cdb offline and parse the summary. Offline is enforced THREE ways so an
+# ambient _NT_SYMBOL_PATH=srv*https://msdl... cannot cause symbol downloads:
+#   -y cache*  sets a cache-only symbol path at STARTUP (before !analyze),
+#   -sins      ignores the _NT_SYMBOL_PATH* environment variables entirely,
+#   .sympath   re-asserts cache-only for the command. (The Node layer also forces
+#   _NT_SYMBOL_PATH=cache* in the child env as an outer backstop.)
 # Bounded by $TimeoutMs so one hung dump cannot starve a batch run; on expiry the
 # cdb process is killed (the Node layer also tree-kills as an outer backstop).
 function Invoke-Cdb([string]$cdb, [string]$path, [int]$TimeoutMs = 120000) {
   $raw = ''
+  $timedOut = $false
   $outFile = [System.IO.Path]::GetTempFileName()
   $errFile = [System.IO.Path]::GetTempFileName()
   try {
-    $p = Start-Process -FilePath $cdb `
-      -ArgumentList @('-z', $path, '-c', '.sympath cache*;!analyze -v;q') `
+    # Pass ONE explicitly-quoted argument string, not an array: Start-Process
+    # -ArgumentList with an array space-joins the elements without quoting, which
+    # splits a dump path containing spaces (e.g. C:\Users\John Doe\...). A Windows
+    # filename cannot contain a literal " so simple double-quoting is unambiguous.
+    $argLine = '-y cache* -sins -z "{0}" -c ".sympath cache*;!analyze -v;q"' -f $path
+    $p = Start-Process -FilePath $cdb -ArgumentList $argLine `
       -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
     if (-not $p.WaitForExit($TimeoutMs)) {
       try { $p.Kill() } catch {}
+      $timedOut = $true
     }
     $raw = (Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue)
   } catch {
@@ -112,7 +128,11 @@ function Invoke-Cdb([string]$cdb, [string]$path, [int]$TimeoutMs = 120000) {
     Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
   }
   if (-not $raw) { $raw = '' }
-  $denied = (-not $raw -or $raw -match 'Access is denied|cannot open|Could not open')
+  # Access-denial is determined authoritatively by the CALLER via Read-DumpHeader
+  # (a locale-independent UnauthorizedAccessException). cdb's stdout text is only a
+  # weak, localizable hint, and EMPTY output is NOT denial — it may be a timeout
+  # (tracked separately) or a missing debugger. Never conflate the two.
+  $deniedHint = ($raw -match 'Access is denied|cannot open the file|Could not open|0x80070005')
   $image = Match-One $raw 'IMAGE_NAME:\s+(\S+)'
   $module = Match-One $raw 'MODULE_NAME:\s+(\S+)'
   $bucket = Match-One $raw 'FAILURE_BUCKET_ID:\s+(\S+)'
@@ -130,7 +150,7 @@ function Invoke-Cdb([string]$cdb, [string]$path, [int]$TimeoutMs = 120000) {
     }
   }
   return [ordered]@{
-    raw_ok = [bool]$raw; denied = $denied
+    raw_ok = [bool]$raw; timed_out = $timedOut; denied_hint = $deniedHint
     image = $image; module = $module; bucket = $bucket; process = $proc
     bugcheck = $bc; stack = @($stack)
   }
@@ -154,23 +174,33 @@ if ($All) {
   }
 
   $perDump = New-Object System.Collections.ArrayList
-  $modTally = @{}; $codeTally = @{}; $deniedCount = 0; $anyFull = $false
+  $modTally = @{}; $codeTally = @{}; $deniedCount = 0; $timeoutCount = 0; $anyFull = $false
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $stoppedEarly = $false
   foreach ($dp in $dumps) {
+    # Stop before the Node-side 240s tree-kill, so the dumps already analyzed are
+    # returned instead of the whole batch being lost.
+    if ($sw.ElapsedMilliseconds -ge $BATCH_BUDGET_MS) { $stoppedEarly = $true; break }
     $img = $null; $mod = $null; $bc = $null
     if ($cdb) {
-      $r = Invoke-Cdb $cdb $dp.FullName 45000  # 45s/dump cap so one hang can't starve the batch
-      if ($r.denied) { $deniedCount++ }
+      $r = Invoke-Cdb $cdb $dp.FullName $BATCH_PER_DUMP_MS
+      if ($r.timed_out) { $timeoutCount++ }
       $img = $r.image; $mod = $r.module; $bc = $r.bugcheck
       if ($img -or $mod) { $anyFull = $true }
     }
-    if (-not $bc) {
-      $h = Read-DumpHeader $dp.FullName
-      if ($h.ok) { $bc = $h.code } elseif ($h.denied) { $deniedCount++ }
-    }
+    # Always read the header: it supplies the bugcheck when cdb didn't, and its
+    # UnauthorizedAccessException is the authoritative (locale-independent) denial
+    # signal — distinct from a cdb timeout.
+    $h = Read-DumpHeader $dp.FullName
+    if (-not $bc -and $h.ok) { $bc = $h.code }
+    if ($h.denied) { $deniedCount++ }
     $culprit = if ($img) { $img } elseif ($mod) { $mod } else { $null }
     if ($culprit) { $modTally[$culprit] = ([int]$modTally[$culprit]) + 1 }
     if ($bc) { $codeTally[$bc] = ([int]$codeTally[$bc]) + 1 }
     [void]$perDump.Add([ordered]@{ dump_file = $dp.Name; time = To-Iso $dp.LastWriteTime; bugcheck_code = $bc; image_name = $img; module_name = $mod })
+  }
+  if ($stoppedEarly) {
+    Add-Skip 'batch' "stopped after $($perDump.Count) of $($dumps.Count) dump(s) to stay within the time budget; re-run to analyze the rest"
   }
 
   $byModule = @($modTally.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { [ordered]@{ module = $_.Key; count = $_.Value } })
@@ -180,6 +210,7 @@ if ($All) {
   if ($anyFull) { 'analyzed_full' }
   elseif ($byBugcheck.Count -gt 0) { 'header_only' }
   elseif ($deniedCount -gt 0) { 'unavailable_no_admin' }
+  elseif ($timeoutCount -gt 0) { 'unavailable_timeout' }
   elseif (-not $cdb) { 'unavailable_no_debugger' }
   else { 'unavailable_no_debugger' }
 
@@ -189,11 +220,14 @@ if ($All) {
     if ($deniedCount -gt 0 -and -not $isAdmin) {
       $suggestions += "Run this in an ELEVATED PowerShell, then re-run: Copy-Item '$MINIDUMP_DIR\*.dmp' `"$env:USERPROFILE\Desktop\bsod-dumps`" -Force"
     }
+    if ($timeoutCount -gt 0) {
+      $suggestions += "$timeoutCount dump(s) exceeded the per-dump time limit; analyze them individually in WinDbg."
+    }
   }
 
   ([ordered]@{
       mode = 'batch'; status = $status; is_admin = $isAdmin; debugger_used = [bool]$cdb
-      dumps_analyzed = $perDump.Count; per_dump = @($perDump)
+      dumps_analyzed = $perDump.Count; timed_out_dumps = $timeoutCount; per_dump = @($perDump)
       by_module = @($byModule); by_bugcheck = @($byBugcheck)
       recurring_module = if ($byModule.Count -gt 0 -and $byModule[0].count -ge 2) { $byModule[0].module } else { $null }
       note = 'Batch recurring-culprit analysis. A module recurring across multiple dumps is a strong driver signal; recurring bugcheck codes alone (header-only) suggest a category.'
@@ -205,6 +239,18 @@ if ($All) {
 # =============================================================================
 # SINGLE MODE (default)
 # =============================================================================
+# Mirror the TS guard (defense-in-depth for direct invocation): a caller-supplied
+# dump path must be a local, absolute, drive-letter .dmp path. Reject UNC/device
+# paths so opening the dump can never trigger an outbound SMB connection.
+if ($DumpPath -and ($DumpPath -match '^[\\/]{2}' -or $DumpPath -notmatch '^[A-Za-z]:[\\/]' -or $DumpPath -match '(^|[\\/])\.\.([\\/]|$)' -or $DumpPath -notmatch '\.dmp$')) {
+  ([ordered]@{
+      mode = 'single'; status = 'invalid_dump_path'; is_admin = $isAdmin
+      dump_path = $DumpPath; dump_file = $null; exists = $false; debugger_used = [bool]$cdb
+      note = 'dump_path must be a local, absolute, drive-letter .dmp path; UNC/network/device paths are rejected.'
+      suggestions = @(); skipped = @($skipped)
+    }) | ConvertTo-Json -Depth 6 -Compress
+  return
+}
 if (-not $DumpPath) {
   $newest = Get-ChildItem "$MINIDUMP_DIR\*.dmp" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -254,15 +300,26 @@ if (-not $cdb) {
 
 # --- run cdb (offline, auto-quit) -------------------------------------------
 $r = Invoke-Cdb $cdb $DumpPath
+# Always read the header too: it supplies bugcheck params + arch (cdb's !analyze
+# summary does not parse these), backs up the bugcheck code, and gives the
+# authoritative (locale-independent) access-denied signal.
+$hdr = Read-DumpHeader $DumpPath
 $bcCode = $r.bugcheck
-if (-not $bcCode) {
-  $hdr = Read-DumpHeader $DumpPath
-  if ($hdr.ok) { $bcCode = $hdr.code }
-}
+if (-not $bcCode -and $hdr.ok) { $bcCode = $hdr.code }
 
 $status = 'analyzed_full'
 $suggestions = @()
-if ($r.denied -or (-not $r.image -and -not $r.module -and -not $bcCode)) {
+if ($hdr.denied) {
+  # Real access denial (UnauthorizedAccessException) — distinct from a timeout.
+  $status = 'unavailable_no_admin'
+  Add-Skip 'debugger' "Dump is admin-readable only. $ELEVATION_HINT"
+  if (-not $isAdmin) { $suggestions += "Run elevated, then re-run: Copy-Item '$DumpPath' `"$env:USERPROFILE\Desktop\bsod-dumps`" -Force" }
+} elseif ($r.timed_out -and -not $r.image -and -not $r.module) {
+  # cdb was killed before producing analysis; any header-derived bugcheck still holds.
+  $status = if ($bcCode) { 'header_only' } else { 'unavailable_timeout' }
+  Add-Skip 'debugger' 'cdb analysis timed out before producing module/stack output.'
+  $suggestions += 'cdb analysis timed out; retry, or open the dump in WinDbg for module/stack detail.'
+} elseif (-not $r.image -and -not $r.module -and -not $bcCode) {
   $status = if (-not $isAdmin) { 'unavailable_no_admin' } else { 'unavailable_no_debugger' }
   Add-Skip 'debugger' "cdb could not open the dump. $ELEVATION_HINT"
   if (-not $isAdmin) { $suggestions += "Run elevated, then re-run: Copy-Item '$DumpPath' `"$env:USERPROFILE\Desktop\bsod-dumps`" -Force" }
@@ -275,6 +332,8 @@ if ($r.denied -or (-not $r.image -and -not $r.module -and -not $bcCode)) {
     dump_path = $DumpPath; dump_file = $dumpFile; exists = $true; debugger_used = $true
     debugger_path = $cdb
     bugcheck_code = $bcCode
+    bugcheck_params = @(if ($hdr.ok) { $hdr.params } else { @() })
+    arch = if ($hdr.ok) { $hdr.arch } else { $null }
     image_name = $r.image; module_name = $r.module; failure_bucket_id = $r.bucket
     process_name = $r.process; stack_summary = @($r.stack)
     note = 'Analyzed offline (cache-only symbols); module/image names are reliable, symbol-resolved stack frames may be partial without a symbol server.'

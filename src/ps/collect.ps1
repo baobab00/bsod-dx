@@ -44,9 +44,15 @@ Initialize-CperGuidMap
 # collection until the Node-side process kill. Each Get-CimInstance gets this.
 $CIM_TIMEOUT = 15
 $MAX_CLASSIFY = 1000  # full-decode at most this many recent WHEA records for classification
+$MAX_CORR_TIMES = 5000  # cap on raw WHEA timestamps kept for BSOD correlation (memory bound)
 
 $script:skipped = New-Object System.Collections.ArrayList
 $script:errors = New-Object System.Collections.ArrayList
+# Tracks whether the System event log was actually readable. A real read failure
+# (not merely "no matching events") flips this so the caller can tell a genuinely
+# clean machine from one where collection was degraded — os_supported=true alone
+# does not prove the logs were reachable.
+$script:systemLogOk = $true
 
 function Add-Skip([string]$collector, [string]$reason) {
   [void]$script:skipped.Add([ordered]@{ collector = $collector; reason = $reason })
@@ -61,6 +67,9 @@ function Get-Events($filterHash, [string]$label) {
     # Match the locale-independent error id, not the (localizable) message text.
     if ($_.FullyQualifiedErrorId -notmatch '^NoMatchingEventsFound') {
       Add-Skip $label $_.Exception.Message
+      # A real failure reading the System log (access denied, service stopped) means
+      # collection was degraded — distinct from a clean log with no matching events.
+      if ("$($filterHash.LogName)" -eq 'System') { $script:systemLogOk = $false }
     }
     return @()
   }
@@ -93,17 +102,25 @@ function First-Line([string]$msg) {
 # DRILL-DOWN MODE
 # =============================================================================
 if ($Stream) {
+  # time_window_days controls the time-based streams so drill_down agrees with
+  # the collect_crash_evidence summary; 0 = all history (mirrors decode_whea).
+  # Inventory streams (drivers/hotfixes) are not time-windowed.
+  $applyWindow = ($TimeWindowDays -gt 0)
   $records = @()
   switch ($Stream) {
     'bugchecks' {
-      $ev = Get-Events @{LogName = 'System'; Id = 1001; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; StartTime = $from } 'bugchecks'
+      $h = @{LogName = 'System'; Id = 1001; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting' }
+      if ($applyWindow) { $h['StartTime'] = $from }
+      $ev = Get-Events $h 'bugchecks'
       $records = @($ev | ForEach-Object {
           $p = Parse-BugCheck $_.Message
           [ordered]@{ time = To-Iso $_.TimeCreated; code = $p.code; params = @($p.params); dump_file = $p.dump_file; message = First-Line $_.Message }
         })
     }
     'whea' {
-      $ev = Get-Events @{LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $from } 'whea'
+      $h = @{LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger' }
+      if ($applyWindow) { $h['StartTime'] = $from }
+      $ev = Get-Events $h 'whea'
       $records = @($ev | ForEach-Object {
           [ordered]@{ time = To-Iso $_.TimeCreated; id = $_.Id; level = $_.LevelDisplayName; message = First-Line $_.Message }
         })
@@ -112,14 +129,15 @@ if ($Stream) {
       $all = New-Object System.Collections.ArrayList
       $map = @{ '12' = 'boot'; '41' = 'unexpected_shutdown'; '1074' = 'clean_shutdown'; '6008' = 'dirty_shutdown' }
       foreach ($id in 12, 41, 1074, 6008) {
-        $h = @{LogName = 'System'; Id = $id; StartTime = $from }
+        $h = @{LogName = 'System'; Id = $id }
+        if ($applyWindow) { $h['StartTime'] = $from }
         if ($id -eq 12) { $h['ProviderName'] = 'Microsoft-Windows-Kernel-General' }
         if ($id -eq 41) { $h['ProviderName'] = 'Microsoft-Windows-Kernel-Power' }
         foreach ($e in (Get-Events $h "timeline:$id")) {
           [void]$all.Add([ordered]@{ time = To-Iso $e.TimeCreated; id = $e.Id; type = $map["$id"] })
         }
       }
-      $records = @($all | Sort-Object { $_.time } -Descending)
+      $records = @($all | Sort-Object { if ($_.time) { [datetime]::Parse($_.time) } else { [datetime]::MinValue } } -Descending)
     }
     'drivers' {
       $d = @(Get-CimInstance Win32_PnPSignedDriver -OperationTimeoutSec $CIM_TIMEOUT -ErrorAction SilentlyContinue |
@@ -138,7 +156,7 @@ if ($Stream) {
     'codeintegrity' {
       try {
         $ci = @(Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 1000 -ErrorAction Stop |
-            Where-Object { $_.TimeCreated -ge $from })
+            Where-Object { -not $applyWindow -or $_.TimeCreated -ge $from })
         $records = @($ci | ForEach-Object {
             [ordered]@{ time = To-Iso $_.TimeCreated; id = $_.Id; message = First-Line $_.Message }
           })
@@ -189,8 +207,13 @@ $sysEnv = [ordered]@{
 }
 try {
   $cs = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec $CIM_TIMEOUT -ErrorAction SilentlyContinue
-  $sysEnv.pc_name = $cs.Name
-  $sysEnv.hypervisor_present = [bool]$cs.HypervisorPresent
+  if ($cs) {
+    $sysEnv.pc_name = $cs.Name
+    $sysEnv.hypervisor_present = [bool]$cs.HypervisorPresent
+  } else {
+    # SilentlyContinue swallows CIM faults; a null result is otherwise invisible.
+    Add-Err 'computersystem: Win32_ComputerSystem returned no instance (CIM/WMI timeout or unavailable)'
+  }
 } catch { Add-Err "computersystem: $($_.Exception.Message)" }
 try {
   $bb = Get-CimInstance Win32_BaseBoard -OperationTimeoutSec $CIM_TIMEOUT -ErrorAction SilentlyContinue
@@ -235,8 +258,12 @@ try {
 } catch { Add-Err "memory: $($_.Exception.Message)" }
 try {
   $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec $CIM_TIMEOUT -ErrorAction SilentlyContinue
-  $sysEnv.os_caption = $os.Caption
-  if ($os.InstallDate) { $sysEnv.os_install_date = To-Iso $os.InstallDate }
+  if ($os) {
+    $sysEnv.os_caption = $os.Caption
+    if ($os.InstallDate) { $sysEnv.os_install_date = To-Iso $os.InstallDate }
+  } else {
+    Add-Err 'os: Win32_OperatingSystem returned no instance (CIM/WMI timeout or unavailable)'
+  }
   $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
   $sysEnv.os_display_version = $cv.DisplayVersion
   if ($cv.CurrentBuildNumber) { $sysEnv.os_build = "$($cv.CurrentBuildNumber).$($cv.UBR)" }
@@ -258,16 +285,20 @@ $bcParsed = @($bcEvents | ForEach-Object {
 # Group by a script-block key: $bcParsed items are hashtables, so Group-Object
 # by property NAME would not see 'code' (collapses to one empty group).
 $byCode = @($bcParsed | Where-Object { $_.code } | Group-Object { $_.code } | ForEach-Object {
-    $times = @($_.Group | ForEach-Object { $_.time } | Sort-Object)
+    # Order by the parsed instant, not the ISO string: across a DST change the UTC
+    # offset varies, so lexicographic string order can disagree with chronological
+    # order and report the wrong first/last.
+    $sorted = @($_.Group | Where-Object { $_.time } | Sort-Object { [datetime]::Parse($_.time) })
     [ordered]@{
       code  = $_.Name; name = ''; count = $_.Count
-      first = ($times | Select-Object -First 1); last = ($times | Select-Object -Last 1)
+      first = $(if ($sorted.Count) { $sorted[0].time } else { $null })
+      last  = $(if ($sorted.Count) { $sorted[-1].time } else { $null })
     }
   } | Sort-Object count -Descending)
 $bugchecks = [ordered]@{
   total   = $bcParsed.Count
   by_code = @($byCode)
-  events  = @($bcParsed | Sort-Object { $_.time } -Descending | Select-Object -First 50)
+  events  = @($bcParsed | Where-Object { $_.time } | Sort-Object { [datetime]::Parse($_.time) } -Descending | Select-Object -First 50)
 }
 
 # --- whea --------------------------------------------------------------------
@@ -312,12 +343,15 @@ foreach ($e in $toClassify) {
   $dec = Decode-CperRecord $e
   if ($dec) {
     [void]$classified.Add($dec)
-    # Tally at the SECTION level: records are often internally multi-section, so
-    # counting whole records as 'mixed' would hide which components actually fail.
-    foreach ($sec in $dec.sections) {
-      if ($sec.component -and $sec.component -ne 'unknown') {
-        $compTally[$sec.component] = ([int]$compTally[$sec.component]) + 1
-      }
+    # Tally distinct components PER RECORD (de-duped), matching Decode-CperRecord's
+    # per-record HashSet semantics: a record with N sections of the same component
+    # contributes +1, not +N, so one multi-descriptor firmware record cannot
+    # dominate the 60% classification. Components are normalized (trim/lowercase)
+    # and 'unknown'/undecodable sections are skipped.
+    $recComps = @($dec.sections | ForEach-Object { if ($_.component) { "$($_.component)".Trim().ToLower() } } |
+        Where-Object { $_ -and $_ -ne 'unknown' } | Sort-Object -Unique)
+    foreach ($c in $recComps) {
+      $compTally[$c] = ([int]$compTally[$c]) + 1
     }
   }
 }
@@ -336,16 +370,21 @@ $whea = [ordered]@{
   component_distribution   = $compDist
   classified_records       = $classified.Count
   classification_sampled   = ($wheaEvents.Count -gt $MAX_CLASSIFY)
+  # True when the raw timestamps fed to BSOD-correlation were capped, so the
+  # signals layer can caveat a correlation computed from an incomplete set.
+  correlation_times_sampled = ($wheaEvents.Count -gt $MAX_CORR_TIMES)
   severity_summary         = $sev
 }
 
 # --- timeline ----------------------------------------------------------------
 # Summary-first: counts + first/last per stream (raw timestamps via drill_down
 # timeline). Returning hundreds of timestamps here would blow the host context.
-$boots = @((Get-Events @{LogName = 'System'; Id = 12; ProviderName = 'Microsoft-Windows-Kernel-General'; StartTime = $from } 'boot') | ForEach-Object { To-Iso $_.TimeCreated } | Sort-Object)
-$crashes = @((Get-Events @{LogName = 'System'; Id = 41; ProviderName = 'Microsoft-Windows-Kernel-Power'; StartTime = $from } 'kernel-power-41') | ForEach-Object { To-Iso $_.TimeCreated } | Sort-Object)
-$clean = @((Get-Events @{LogName = 'System'; Id = 1074; StartTime = $from } 'shutdown-1074') | ForEach-Object { To-Iso $_.TimeCreated } | Sort-Object)
-$dirty = @((Get-Events @{LogName = 'System'; Id = 6008; StartTime = $from } 'dirty-6008') | ForEach-Object { To-Iso $_.TimeCreated } | Sort-Object)
+# Sort by TimeCreated (a real instant) BEFORE projecting to ISO strings; sorting
+# the ISO strings would misorder records across a DST/offset change.
+$boots = @((Get-Events @{LogName = 'System'; Id = 12; ProviderName = 'Microsoft-Windows-Kernel-General'; StartTime = $from } 'boot') | Sort-Object TimeCreated | ForEach-Object { To-Iso $_.TimeCreated })
+$crashes = @((Get-Events @{LogName = 'System'; Id = 41; ProviderName = 'Microsoft-Windows-Kernel-Power'; StartTime = $from } 'kernel-power-41') | Sort-Object TimeCreated | ForEach-Object { To-Iso $_.TimeCreated })
+$clean = @((Get-Events @{LogName = 'System'; Id = 1074; StartTime = $from } 'shutdown-1074') | Sort-Object TimeCreated | ForEach-Object { To-Iso $_.TimeCreated })
+$dirty = @((Get-Events @{LogName = 'System'; Id = 6008; StartTime = $from } 'dirty-6008') | Sort-Object TimeCreated | ForEach-Object { To-Iso $_.TimeCreated })
 function Time-Summary($arr) {
   $a = @($arr)
   [ordered]@{ count = $a.Count; first = $(if ($a.Count) { $a[0] } else { $null }); last = $(if ($a.Count) { $a[-1] } else { $null }) }
@@ -470,11 +509,14 @@ $result = [ordered]@{
     is_admin          = $isAdmin
     time_window_days  = $TimeWindowDays
     collector_version = $COLLECTOR_VERSION
+    # Whether the System event log was actually readable (vs. simply empty); a
+    # consumer can tell a clean machine from a degraded collection.
+    system_log_ok     = $script:systemLogOk
     skipped           = @($script:skipped)
     errors            = @($script:errors)
   }
   _raw_bugcheck_times = @($bcParsed | ForEach-Object { $_.time } | Where-Object { $_ })
-  _raw_whea_times     = @($wheaEvents | ForEach-Object { To-Iso $_.TimeCreated } | Where-Object { $_ } | Select-Object -First 5000)
+  _raw_whea_times     = @($wheaEvents | ForEach-Object { To-Iso $_.TimeCreated } | Where-Object { $_ } | Select-Object -First $MAX_CORR_TIMES)
 }
 
 $result | ConvertTo-Json -Depth 10 -Compress

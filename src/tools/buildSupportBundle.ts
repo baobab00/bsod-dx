@@ -1,7 +1,7 @@
 // Tool: build_support_bundle
 // Collects evidence, writes a (redacted) summary + redaction report into a
 // staging dir, then calls build-bundle.ps1 to add evtx/minidumps/msinfo and zip.
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { psScript } from "../lib/paths.js";
@@ -34,6 +34,8 @@ interface BundleRaw {
   included: string[];
   skipped: Array<{ artifact: string; reason: string }>;
   manifest?: ManifestEntry[];
+  integrity_verified?: boolean;
+  needs_review?: boolean;
 }
 
 // Static leak profile shown in a dry-run plan (the real per-file manifest with
@@ -45,15 +47,6 @@ const DRY_RUN_PLAN = [
   { artifact: "msinfo32.nfo", leaks: ["machine serial", "SMBIOS UUID", "MAC/IP", "installed software", "logged-on user"], included: "always" },
   { artifact: "summary.json", leaks: ["text PII masked when redact=true (see redaction_report.json)"], included: "always" },
 ];
-
-function timestamp(): string {
-  // YYYYMMDD_HHMMSS in local time, filename-safe.
-  return new Date()
-    .toISOString()
-    .replace(/[-:T]/g, "")
-    .replace(/\..+$/, "")
-    .replace(/(\d{8})(\d{6})/, "$1_$2");
-}
 
 export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToolResult> {
   const unsupported = platformGuard();
@@ -107,10 +100,13 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
     });
   }
 
-  // 3) Prepare staging dir.
-  const stagingDir = join(tmpdir(), `bsod-dx-bundle-${timestamp()}`);
+  // 3) Prepare a unique staging dir. mkdtemp guarantees a fresh directory even
+  // under concurrent invocations (a fixed second-resolution timestamp could
+  // collide and cross-contaminate two bundles); the bsod-dx-bundle- prefix
+  // satisfies build-bundle.ps1's OutDir confinement guard.
+  let stagingDir: string;
   try {
-    await mkdir(stagingDir, { recursive: true });
+    stagingDir = await mkdtemp(join(tmpdir(), "bsod-dx-bundle-"));
   } catch (err) {
     return jsonError({
       ok: false,
@@ -148,6 +144,7 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
     if (!errorPayload) {
       const psArgs = ["-OutDir", stagingDir, "-Days", "30"];
       if (args.include_memory_dump) psArgs.push("-IncludeMemoryDump");
+      if (args.redact) psArgs.push("-Redacted");
       const res = await runPowerShellJson<BundleRaw>(psScript("build-bundle.ps1"), psArgs, {
         timeoutMs: 240_000,
       });
@@ -190,6 +187,13 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
     });
   }
 
+  // If the PowerShell manifest could not fully verify the bundle (a hash failed
+  // or some artifact had an unknown leak profile), lead the warning with an
+  // explicit do-not-share-yet notice so the gap is not buried.
+  const reviewPrefix = result.needs_review
+    ? "BUNDLE NOT FULLY VERIFIED — the manifest flagged missing checksums or " +
+      "unknown leak profiles (see bundle_manifest.json.problems); review before sharing. "
+    : "";
   return jsonResult({
     ok: result.ok,
     zip_path: result.zip_path,
@@ -197,10 +201,13 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
     included: toArray(result.included),
     skipped: toArray(result.skipped),
     manifest: toArray(result.manifest),
+    integrity_verified: result.integrity_verified ?? null,
+    needs_review: result.needs_review ?? null,
     staging_cleaned: stagingCleaned,
     staging_dir: stagingCleaned ? null : stagingDir,
     redaction,
     warning:
+      reviewPrefix +
       "Binary artifacts (.evtx, .dmp, .nfo) cannot be PII-masked and still " +
       "contain internal identifiers (PC name, accounts, paths). Share this " +
       "bundle only through a trusted IT/support channel." +

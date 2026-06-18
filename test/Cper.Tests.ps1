@@ -47,6 +47,33 @@ BeforeAll {
       $b[$off + 0x0A] = [byte]$petByte
     }.GetNewClosure()
   }
+
+  # One-section CPER with an explicit (possibly invalid) SectionOffset.
+  function New-OneSectionCperAt([string]$guid, [int]$sevCode, [uint32]$offset) {
+    $b = New-Object byte[] 0xE0
+    [BitConverter]::GetBytes([uint16]1).CopyTo($b, 0x0A)
+    [BitConverter]::GetBytes([uint32]$sevCode).CopyTo($b, 0x0C)
+    [BitConverter]::GetBytes([uint32]$offset).CopyTo($b, 0x80)
+    ([Guid]$guid).ToByteArray().CopyTo($b, 0x90)
+    return , $b
+  }
+
+  # Two-section CPER: memory @ data, PCIe @ data+0x30. Descriptors at 0x80, 0xC8;
+  # data table starts at 0x80 + 2*72 = 0x110.
+  function New-TwoSectionCper {
+    $b = New-Object byte[] 0x180
+    [BitConverter]::GetBytes([uint16]2).CopyTo($b, 0x0A)        # SectionCount = 2
+    [BitConverter]::GetBytes([uint32]2).CopyTo($b, 0x0C)        # ErrorSeverity = Corrected
+    $dataStart = 0x80 + 2 * 72                                  # 0x110
+    [BitConverter]::GetBytes([uint32]$dataStart).CopyTo($b, 0x80)
+    ([Guid]$script:MEM_GUID).ToByteArray().CopyTo($b, 0x80 + 0x10)
+    $d1 = 0x80 + 72
+    [BitConverter]::GetBytes([uint32]($dataStart + 0x30)).CopyTo($b, $d1)
+    ([Guid]$script:PCIE_GUID).ToByteArray().CopyTo($b, $d1 + 0x10)
+    [BitConverter]::GetBytes([uint64]0x2).CopyTo($b, $dataStart + 0x00)        # ValidationBits bit1
+    [BitConverter]::GetBytes([uint64]0xABCD000).CopyTo($b, $dataStart + 0x10)  # PhysicalAddress
+    return , $b
+  }
 }
 
 Describe 'Decode-CperRecord memory section' {
@@ -90,6 +117,43 @@ Describe 'Decode-CperRecord robustness' {
   It 'returns $null for a record shorter than the 0x80 header' {
     $short = New-Object byte[] 0x40
     Decode-CperRecord (New-CperEvent $short) | Should -BeNullOrEmpty
+  }
+
+  It 'decodes best-effort from odd-length (truncated) RawData instead of dropping the record' {
+    $bytes = New-MemoryCper 0x12345000 $true 2
+    $hex = (($bytes | ForEach-Object { $_.ToString('x2') }) -join '') + 'a'  # trailing half-byte
+    $evt = [pscustomobject]@{ TimeCreated = [datetime]'2026-06-15T10:00:00' }
+    $evt | Add-Member -MemberType ScriptMethod -Name ToXml -Value (
+      [scriptblock]::Create("'<Event><EventData><Data Name=`"RawData`">$hex</Data></EventData></Event>'"))
+    $dec = Decode-CperRecord $evt
+    $dec | Should -Not -BeNullOrEmpty
+    $dec.component | Should -Be 'memory'
+  }
+
+  It 'decodes a multi-section record and reports section_count' {
+    $dec = Decode-CperRecord (New-CperEvent (New-TwoSectionCper))
+    $dec.section_count | Should -Be 2
+    @($dec.sections).Count | Should -Be 2
+    $dec.sections[0].component | Should -Be 'memory'
+    $dec.sections[1].component | Should -Be 'pcie'
+  }
+}
+
+Describe 'Decode-CperRecord SectionOffset bounds (anti-fabrication)' {
+  It 'does NOT fabricate a physical address when a memory SectionOffset points into the header (offset 0)' {
+    $dec = Decode-CperRecord (New-CperEvent (New-OneSectionCperAt $script:MEM_GUID 2 0))
+    $dec.sections[0].component | Should -Be 'unknown'
+    $dec.sections[0].memory_physical_address | Should -BeNullOrEmpty
+    $dec.sections[0].memory_valid | Should -BeNullOrEmpty
+    $dec.sections[0].decode_status | Should -Be 'section_offset_out_of_bounds'
+    $dec.component | Should -Be 'unknown'
+  }
+
+  It 'does NOT default an undecodable processor-generic section to cache' {
+    $dec = Decode-CperRecord (New-CperEvent (New-OneSectionCperAt $script:PROC_GENERIC_GUID 2 0))
+    $dec.sections[0].component | Should -Be 'unknown'
+    $dec.sections[0].component | Should -Not -Be 'cache'
+    $dec.component | Should -Be 'unknown'
   }
 }
 

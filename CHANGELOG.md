@@ -6,6 +6,50 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Post-0.1.0 hardening from a multi-layer adversarial code review. No public tool was
+removed; changes are additive or internal.
+
+### Added
+- `drill_down` gains `time_window_days` (0 = all history) so its time-based streams
+  agree with the `collect_crash_evidence` / `decode_whea` window.
+- `build_support_bundle` reports `integrity_verified` / `needs_review` plus a
+  self-described `bundle_manifest.json`; evtx/MEMORY.DMP are size-guarded against the
+  2 GB zip-entry limit and a full-log fallback is labelled honestly.
+- `analyze_minidump` adds an `unavailable_timeout` status (distinct from access-denied)
+  and returns `bugcheck_params` / `arch` even on the cdb path.
+- `collect_crash_evidence` surfaces `collection_meta.system_log_ok` and
+  `whea.correlation_times_sampled`.
+- `OUTPUT_TOO_LARGE` collector error code (output size cap).
+- eslint flat config + `npm run lint`; stricter `tsconfig`; node-test auto-discovery
+  (`scripts/run-tests.mjs`, fails on zero files); schema- and manifest-drift checks in CI.
+- Tool/PowerShell/platform unit tests (`test/tools.test.mjs`) and expanded redaction
+  regression tests incl. a PII-non-appearance invariant.
+
+### Changed
+- Redaction: unified case-insensitive `Users\` matcher (drive/forward/device/UNC/bare),
+  normalized sensitive-key detection (snake_case `ip_address`/`mac_address`), dotted MAC,
+  Unicode + conservative intranet email; report merged under reserved `redaction_report` key.
+- Bugcheck-code parsing unified on a strict `parseBugcheckCode` (rejects malformed input,
+  no 32-bit truncation) shared by `normalizeBugcheckCode` and the signals layer.
+- Timestamps sort by instant (DST-correct) before ISO projection.
+- Packaging: `.mcpb` slimmed (esbuild/eslint trees excluded); `@anthropic-ai/mcpb` pinned
+  to 2.1.2; `prepack` now builds.
+- A spec-legal tool call that omits `arguments` is accepted (all-default tools); required
+  fields still validate.
+
+### Security
+- `analyze_minidump` `dump_path` validation rejects UNC/device/`..`/non-`.dmp` paths
+  (blocks forced SMB/NTLM egress); cdb forced offline (`-y cache* -sins`, scrubbed
+  `_NT_SYMBOL_PATH`), spaced dump paths quoted correctly.
+
+### Fixed
+- `classifyRun` reports `OUTPUT_TOO_LARGE` even when an overflow kill leaves stdout empty;
+  `bugchecks.events` is now instant-sorted like `by_code`.
+- PowerShell resilience: timeout/overflow always resolve (no hung pipe); the shell-probe
+  cache is not poisoned by a transiently slow/indeterminate probe.
+- CPER decoder bounds `SectionOffset` (no fabricated physical address) and de-dupes the
+  per-record component tally.
+
 ## [0.1.0] - 2026-06-17
 
 Initial release.

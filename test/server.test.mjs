@@ -4,10 +4,12 @@
 // listing does not invoke the PowerShell collectors (those run only on a call).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const serverPath = resolve(here, "..", "dist", "index.js");
@@ -34,6 +36,17 @@ test("server boots and registers the 5 tools", async () => {
   ]);
 });
 
+test("manifest.json tools[] match the registered tools (no drift)", async () => {
+  const registered = await withClient(async (c) => (await c.listTools()).tools.map((t) => t.name).sort());
+  const manifest = JSON.parse(readFileSync(resolve(here, "..", "manifest.json"), "utf8"));
+  const declared = (manifest.tools ?? []).map((t) => t.name).sort();
+  assert.deepEqual(
+    declared,
+    registered,
+    "manifest.json tools[] drifted from the server.registerTool calls — update one to match the other",
+  );
+});
+
 test("server registers the bsod-triage prompt", async () => {
   const names = await withClient(async (c) => (await c.listPrompts()).prompts.map((p) => p.name));
   assert.ok(names.includes("bsod-triage"), `prompts: ${names.join(", ")}`);
@@ -46,6 +59,31 @@ test("server registers the 3 lookup/playbook resources", async () => {
     "resource://bsod-dx/playbook",
     "resource://bsod-dx/whea-section-guids",
   ]);
+});
+
+test("a tool with all-default inputs accepts an OMITTED `arguments` (spec-legal)", async () => {
+  // Send a raw tools/call with NO `arguments` field (JSON omits undefined), the
+  // way a spec-conformant client may call an all-defaults tool. This must reach
+  // the handler and return a structured CallToolResult, not a protocol-level
+  // "Input validation error".
+  const res = await withClient(async (c) =>
+    c.request({ method: "tools/call", params: { name: "collect_crash_evidence" } }, CallToolResultSchema, {
+      timeout: 120_000,
+    }),
+  );
+  assert.ok(Array.isArray(res.content), "expected a CallToolResult with a content array");
+});
+
+test("a tool with a REQUIRED input still fails on an omitted `arguments`", async () => {
+  // The omitted-args normalization must not blanket-disable validation:
+  // drill_down.stream has no default. The SDK surfaces a failed input
+  // validation as an isError CallToolResult (not a JSON-RPC rejection).
+  const res = await withClient(async (c) =>
+    c.request({ method: "tools/call", params: { name: "drill_down" } }, CallToolResultSchema),
+  );
+  assert.equal(res.isError, true, "drill_down requires `stream`, so a no-arg call must fail");
+  const text = res.content?.[0]?.text ?? "";
+  assert.match(text, /validation|required|invalid|stream/i, `unexpected error text: ${text}`);
 });
 
 test("a resource reads back as valid content", async () => {

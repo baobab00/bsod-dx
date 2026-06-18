@@ -65,6 +65,140 @@ test("masks volume-relative (device) user paths with no drive letter", () => {
   assert.ok(!value.msg.includes("jdoe"), "username must not survive");
 });
 
+// --- T2-12 leak closures ----------------------------------------------------
+
+test("UNC share masks the host AND the trailing \\Users\\<name>", () => {
+  const { value } = redactObject(
+    { p: String.raw`\\FILESRV01\Users\jdoe\Documents\report.docx` },
+    {},
+  );
+  assert.ok(value.p.includes("\\\\[REDACTED:host]"), "UNC host masked");
+  assert.ok(value.p.includes("\\Users\\[REDACTED:user]"), "trailing username masked");
+  assert.ok(!value.p.includes("jdoe"), "username must not survive");
+});
+
+test("bare drive-relative \\Users\\<name> is masked", () => {
+  const { value } = redactObject({ p: String.raw`\Users\jdoe\AppData\x` }, {});
+  assert.ok(value.p.includes("\\Users\\[REDACTED:user]"));
+  assert.ok(!value.p.includes("jdoe"));
+});
+
+test("user-path matching is case-insensitive (USERS / users)", () => {
+  const a = redactObject({ p: String.raw`C:\USERS\jdoe\x` }, {}).value;
+  const b = redactObject({ p: String.raw`c:\users\jdoe\x` }, {}).value;
+  assert.ok(!a.p.includes("jdoe"), "C:\\USERS\\ uppercase masked");
+  assert.ok(!b.p.includes("jdoe"), "c:\\users\\ lowercase masked");
+  // The original separator/case of the "Users" segment is preserved.
+  assert.ok(a.p.includes("USERS\\[REDACTED:user]"));
+});
+
+test("snake_case sensitive keys (ip_address / mac_address) are masked regardless of value format", () => {
+  const { value } = redactObject(
+    { ip_address: "10.0.0.5", mac_address: "AABBCCDDEEFF", "mac-address": "00:11:22:33:44:55" },
+    {},
+  );
+  assert.equal(value.ip_address, "[REDACTED]");
+  assert.equal(value.mac_address, "[REDACTED]", "bare-hex MAC in a keyed field still masked");
+  assert.equal(value["mac-address"], "[REDACTED]");
+});
+
+test("hostname / username / account keyed fields are masked", () => {
+  const { value } = redactObject(
+    { host_name: "WS-12345", userName: "someoneelse", account: "DOMAIN\\bob" },
+    {},
+  );
+  assert.equal(value.host_name, "[REDACTED]");
+  assert.equal(value.userName, "[REDACTED]");
+  assert.equal(value.account, "[REDACTED]");
+});
+
+test("Cisco dotted MAC (aabb.ccdd.eeff) is masked", () => {
+  const { value } = redactObject({ s: "link aabb.ccdd.eeff up" }, {});
+  assert.ok(value.s.includes("[REDACTED:mac]"));
+  assert.ok(!value.s.toLowerCase().includes("aabb.ccdd.eeff"));
+});
+
+test("Unicode and intranet email addresses are masked", () => {
+  const uni = redactObject({ s: "from 사용자@example.com today" }, {}).value;
+  assert.ok(uni.s.includes("[REDACTED:email]"), "unicode local-part email masked");
+  assert.ok(!uni.s.includes("사용자@"), "unicode local part must not survive");
+
+  const intra = redactObject({ s: "logged in as jdoe@FILESRV01 ok" }, {}).value;
+  assert.ok(intra.s.includes("[REDACTED:email]"), "intranet single-label email masked");
+  assert.ok(!intra.s.includes("jdoe@FILESRV01"));
+});
+
+// --- over-masking guards (the redaction must keep diagnostic value) ----------
+
+test("does NOT over-mask diagnostic strings, versions, GUIDs, registry paths", () => {
+  const { value } = redactObject(
+    {
+      driver: "nvlddmkm.sys",
+      build: "26200.8655",
+      triple: "1.2.3",
+      guid: "9876ccad-47b4-4bdb-b65e-16f193c4f3db",
+      reg: String.raw`HKLM\SYSTEM\CurrentControlSet\Services\nvlddmkm`,
+      code: "0x0000007e",
+      desc: "scription of the ripped group_name", // 'rip'/'upn' substrings must not trip keys
+    },
+    {},
+  );
+  assert.equal(value.driver, "nvlddmkm.sys");
+  assert.equal(value.build, "26200.8655");
+  assert.equal(value.triple, "1.2.3");
+  assert.equal(value.guid, "9876ccad-47b4-4bdb-b65e-16f193c4f3db");
+  assert.equal(value.reg, String.raw`HKLM\SYSTEM\CurrentControlSet\Services\nvlddmkm`);
+  assert.equal(value.code, "0x0000007e");
+  assert.equal(value.desc, "scription of the ripped group_name");
+});
+
+test("does NOT over-mask x86 stdcall stack symbols (symbol@N) but still masks real intranet emails", () => {
+  const { value } = redactObject(
+    {
+      stack: ["nt!_KeBugCheckEx@20+0x1f4", "win32k!_NtUserCallOneParam@8+0xab"],
+      note: "reported by jdoe@FILESRV01",
+    },
+    {},
+  );
+  assert.equal(value.stack[0], "nt!_KeBugCheckEx@20+0x1f4", "digits-only @N decoration must survive");
+  assert.equal(value.stack[1], "win32k!_NtUserCallOneParam@8+0xab");
+  assert.ok(value.note.includes("[REDACTED:email]"), "a real single-label intranet email is still masked");
+  assert.ok(!value.note.includes("jdoe@FILESRV01"));
+});
+
+test("a short (<3 char) NetBIOS domain is NOT masked across prose", () => {
+  const { value } = redactObject(
+    { s: "IT department reports IT IS down" },
+    { domain: "IT" },
+  );
+  assert.equal(value.s, "IT department reports IT IS down", "2-char domain must not over-mask prose");
+});
+
+test("PII non-appearance invariant: no seed identifier survives in the output", () => {
+  const ctx = { pcName: "HQ-DT-HNPARK", userName: "jdoe", domain: "CORP", dnsDomain: "corp.example.com" };
+  const payload = {
+    a: String.raw`C:\Users\jdoe\app.log`,
+    b: "ping 192.168.1.50 from HQ-DT-HNPARK.corp.example.com",
+    c: "alice@corp.example.com / bob@FILESRV01",
+    d: "nic aa:bb:cc:dd:ee:ff and aabb.ccdd.eeff",
+    e: { serial: "SN-PRIVATE-123", nested: String.raw`\\NAS\Users\jdoe\secret` },
+  };
+  const json = JSON.stringify(redactObject(payload, ctx).value);
+  for (const leak of [
+    "jdoe",
+    "HQ-DT-HNPARK",
+    "192.168.1.50",
+    "alice@corp.example.com",
+    "bob@FILESRV01",
+    "aa:bb:cc:dd:ee:ff",
+    "aabb.ccdd.eeff",
+    "SN-PRIVATE-123",
+    "corp.example.com",
+  ]) {
+    assert.ok(!json.includes(leak), `leak survived redaction: ${leak}`);
+  }
+});
+
 test("redactToolResult: off = passthrough, on = masks + reports", () => {
   const obj = { path: String.raw`C:\Users\jdoe\x.dmp`, driver: "nvlddmkm.sys" };
   const off = redactToolResult(obj, false);

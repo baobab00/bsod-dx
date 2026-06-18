@@ -73,7 +73,7 @@ server.registerTool(
       "Set all=true to analyze ALL recent dumps and find the recurring culprit " +
       "module/bugcheck (the strongest driver signal). Returns a typed status " +
       "(analyzed_full | header_only | unavailable_no_admin | unavailable_no_debugger " +
-      "| no_dump) plus suggestions. IMPORTANT: C:\\Windows\\Minidump is " +
+      "| unavailable_timeout | no_dump) plus suggestions. IMPORTANT: C:\\Windows\\Minidump is " +
       "admin-readable only — without elevation this usually returns no module/stack " +
       "detail (the bugcheck code is already available from collect_crash_evidence).",
     inputSchema: analyzeMinidumpInput,
@@ -131,7 +131,7 @@ server.registerResource(
     mimeType: "text/markdown",
   },
   async (uri) => ({
-    contents: [{ uri: uri.href, mimeType: "text/markdown", text: readResource("playbook.md") }],
+    contents: [{ uri: uri.href, mimeType: "text/markdown", text: readResource("playbook.md", "text/markdown") }],
   }),
 );
 
@@ -144,7 +144,7 @@ server.registerResource(
     mimeType: "application/json",
   },
   async (uri) => ({
-    contents: [{ uri: uri.href, mimeType: "application/json", text: readResource("bugcheck-codes.json") }],
+    contents: [{ uri: uri.href, mimeType: "application/json", text: readResource("bugcheck-codes.json", "application/json") }],
   }),
 );
 
@@ -157,7 +157,7 @@ server.registerResource(
     mimeType: "application/json",
   },
   async (uri) => ({
-    contents: [{ uri: uri.href, mimeType: "application/json", text: readResource("whea-section-guids.json") }],
+    contents: [{ uri: uri.href, mimeType: "application/json", text: readResource("whea-section-guids.json", "application/json") }],
   }),
 );
 
@@ -174,16 +174,35 @@ server.registerPrompt(
   async () => ({ messages: bsodTriageMessages() }),
 );
 
-function readResource(name: string): string {
+function readResource(name: string, mimeType: string): string {
   try {
     return readFileSync(resourceFile(name), "utf8");
   } catch (err) {
-    return JSON.stringify({ error: `failed to read resource ${name}: ${(err as Error).message}` });
+    const msg = `failed to read resource ${name}: ${(err as Error).message}`;
+    // Return an error body that matches the declared mimeType, so a failed read of
+    // the markdown playbook does not emit a JSON object labelled as text/markdown.
+    return mimeType === "application/json"
+      ? JSON.stringify({ error: msg })
+      : `# Resource unavailable\n\n${msg}\n`;
   }
 }
 
 async function main(): Promise<void> {
   const transport = new StdioServerTransport();
+  // The MCP spec marks CallToolRequest.params.arguments OPTIONAL, but the SDK
+  // validates it against z.object(shape), which rejects `undefined` even when
+  // every field has a default — so a spec-legal call that omits `arguments`
+  // (e.g. collect_crash_evidence with all defaults) would fail with a bogus
+  // "Required" error. Protocol.connect() invokes any pre-existing
+  // transport.onmessage BEFORE its own dispatch, so we use that seam to
+  // normalize an omitted `arguments` to {}. Tools with a required field (e.g.
+  // drill_down.stream) still fail validation as they should.
+  transport.onmessage = (message) => {
+    const m = message as { method?: unknown; params?: { arguments?: unknown } };
+    if (m.method === "tools/call" && m.params && m.params.arguments == null) {
+      m.params.arguments = {};
+    }
+  };
   await server.connect(transport);
   // stdout is reserved for the MCP protocol — log to stderr only.
   console.error("bsod-dx MCP server running on stdio");

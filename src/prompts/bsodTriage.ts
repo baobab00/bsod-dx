@@ -24,7 +24,7 @@ export const BSOD_TRIAGE_TEXT = `You are a Windows crash and hardware-error diag
 - A mix of several bugcheck codes raises the likelihood of hardware (RAM/CPU/power/heat). The same code with the same .sys points to that driver.
 - \`memory_diagnostics.last_result == "errors"\` is a DEFINITIVE Windows Memory Diagnostic failure → treat as a strong DRAM verdict; \`"passed"\` weakens the RAM hypothesis. \`storage.disks[]\` carries SMART/health (HealthStatus no-admin; wear/uncorrected-error counters need admin) — degraded health or uncorrected errors point at the disk (often 0x7A/0x24/0xF4).
 - Do not draw a conclusion that contradicts \`derived_signals\` (hardware_indicator / driver_indicator / whea_bsod_time_correlation).
-- \`derived_signals.confidence\` is the server-computed confidence ceiling. Your report's root_cause.confidence MUST NOT be higher than it (you may go lower). If \`caveats\` say the collection was partial or there is nothing to diagnose, reflect that honestly.
+- \`derived_signals.confidence\` is the server-computed confidence ceiling (advisory). Your report's root_cause.confidence MUST NOT be higher than it (you may go lower). Echo the server value verbatim and state the relationship explicitly — e.g. "confidence: medium (at the server ceiling: medium)" — so any overstep is visible to the user. When you state a confidence, cite how many \`evidence_basis\` entries support it; a single-line basis cannot justify "high". If \`caveats\` say the collection was partial or there is nothing to diagnose, reflect that honestly.
 
 ## Report schema (output following this contract)
 \`\`\`jsonc

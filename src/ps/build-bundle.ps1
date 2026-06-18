@@ -18,6 +18,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$OutDir,
   [switch]$IncludeMemoryDump,
+  [switch]$Redacted,
   [int]$Days = 30
 )
 
@@ -28,9 +29,21 @@ $skipped = New-Object System.Collections.ArrayList
 function Add-Inc([string]$x) { [void]$included.Add($x) }
 function Add-Skip([string]$x, [string]$r) { [void]$skipped.Add([ordered]@{ artifact = $x; reason = $r }) }
 
+# Confine writes to a bsod-dx staging dir (defense-in-depth for the read-only /
+# temp-only guarantee): the path must be rooted and use our staging-dir prefix, so
+# a stray -OutDir can never make this script create/zip files in an arbitrary place.
+if (-not [System.IO.Path]::IsPathRooted($OutDir) -or (Split-Path -Leaf $OutDir) -notmatch '^bsod-dx-bundle') {
+  ([ordered]@{ ok = $false; zip_path = $null; staging_dir = $OutDir; error = 'OutDir must be a rooted bsod-dx-bundle-* staging directory' }) | ConvertTo-Json -Compress
+  exit 1
+}
 if (-not (Test-Path -LiteralPath $OutDir)) {
   New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 }
+
+# Compress-Archive (System.IO.Compression) cannot store a >= 2 GiB entry; a single
+# oversized file would throw and (with -ErrorAction Stop over the whole dir) discard
+# the ENTIRE bundle. Skip anything at/over this ceiling instead.
+$ZIP_ENTRY_MAX = 1932735283  # ~1.8 GiB
 
 # System / Application event logs (exportable without elevation).
 # Bound to the last -Days via an XPath time filter so a machine with a huge log
@@ -41,11 +54,25 @@ foreach ($log in 'System', 'Application') {
   try {
     $dest = Join-Path $OutDir "$log.evtx"
     & wevtutil epl $log $dest "/q:$query" /ow:true 2>&1 | Out-Null
+    $label = "last $Days days"
     if (-not (Test-Path -LiteralPath $dest)) {
-      # Fall back to a full export if the filtered query was rejected.
+      # Filtered query rejected -> fall back to a FULL export, but label it
+      # honestly so the recipient knows the time window was NOT applied (and the
+      # 2GB cap below still protects against an oversized full log).
       & wevtutil epl $log $dest /ow:true 2>&1 | Out-Null
+      $label = 'FULL log - time filter unavailable'
     }
-    if (Test-Path -LiteralPath $dest) { Add-Inc "$log.evtx (last $Days days)" } else { Add-Skip "$log.evtx" 'export produced no file' }
+    if (Test-Path -LiteralPath $dest) {
+      $sz = (Get-Item -LiteralPath $dest).Length
+      if ($sz -ge $ZIP_ENTRY_MAX) {
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+        Add-Skip "$log.evtx" ("export {0:N1} GB exceeds the .zip 2GB per-entry limit; export a narrower window manually" -f ($sz / 1GB))
+      } else {
+        Add-Inc "$log.evtx ($label)"
+      }
+    } else {
+      Add-Skip "$log.evtx" 'export produced no file'
+    }
   } catch { Add-Skip "$log.evtx" $_.Exception.Message }
 }
 
@@ -74,10 +101,18 @@ try {
 # Full memory dump (opt-in; large + sensitive)
 if ($IncludeMemoryDump) {
   if (Test-Path -LiteralPath 'C:\Windows\MEMORY.DMP') {
-    try {
-      Copy-Item -LiteralPath 'C:\Windows\MEMORY.DMP' -Destination $OutDir -ErrorAction Stop
-      Add-Inc 'MEMORY.DMP'
-    } catch { Add-Skip 'MEMORY.DMP' $_.Exception.Message }
+    # Pre-check the size: a >= 2 GiB entry would make Compress-Archive throw and,
+    # under -ErrorAction Stop, discard the ENTIRE bundle. Skip it (and tell the
+    # user to transfer it out of band) instead of losing every other artifact.
+    $memSize = (Get-Item -LiteralPath 'C:\Windows\MEMORY.DMP').Length
+    if ($memSize -ge $ZIP_ENTRY_MAX) {
+      Add-Skip 'MEMORY.DMP' ("{0:N1} GB exceeds the .zip 2GB per-entry limit; transfer it separately (not bundled)" -f ($memSize / 1GB))
+    } else {
+      try {
+        Copy-Item -LiteralPath 'C:\Windows\MEMORY.DMP' -Destination $OutDir -ErrorAction Stop
+        Add-Inc 'MEMORY.DMP'
+      } catch { Add-Skip 'MEMORY.DMP' $_.Exception.Message }
+    }
   } else { Add-Skip 'MEMORY.DMP' 'not present' }
 } else {
   Add-Skip 'MEMORY.DMP' 'include_memory_dump=false'
@@ -109,10 +144,13 @@ foreach ($f in 'summary.json', 'redaction_report.json') {
 function Get-Leaks([string]$name) {
   $n = $name.ToLower()
   if ($n -like '*.evtx') { return @('usernames', 'file paths', 'hostnames', 'per-event detail') }
-  if ($n -eq 'msinfo32.nfo') { return @('machine serial', 'SMBIOS UUID', 'MAC/IP addresses', 'installed-software inventory', 'logged-on user') }
+  if ($n -like '*.nfo') { return @('machine serial', 'SMBIOS UUID', 'MAC/IP addresses', 'installed-software inventory', 'logged-on user') }
   if ($n -eq 'memory.dmp') { return @('FULL kernel memory (may contain passwords/keys/document fragments)', 'paths', 'driver names') }
   if ($n -like '*.dmp') { return @('kernel stack/memory excerpt', 'driver names', 'paths') }
-  if ($n -eq 'summary.json') { return @('see redaction_report.json for what was masked') }
+  if ($n -eq 'summary.json') {
+    if ($Redacted) { return @('text PII masked (see redaction_report.json)') }
+    return @('RAW (unredacted): PC name, account, domain, IP, user paths')
+  }
   if ($n -eq 'redaction_report.json' -or $n -eq 'bundle_manifest.json') { return @('none (metadata)') }
   return @('unknown - review before sharing')
 }
@@ -121,13 +159,21 @@ foreach ($fi in (Get-ChildItem -LiteralPath $OutDir -Recurse -File -ErrorAction 
   $rel = $fi.FullName.Substring($OutDir.Length).TrimStart('\', '/')
   $sha = $null
   try { $sha = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower() } catch {}
-  [void]$manifest.Add([ordered]@{ file = $rel; bytes = $fi.Length; sha256 = $sha; redactable = $false; leaks = @(Get-Leaks $fi.Name) })
+  # .json text artifacts are redactable; binaries (.evtx/.dmp/.nfo) are not.
+  [void]$manifest.Add([ordered]@{ file = $rel; bytes = $fi.Length; sha256 = $sha; redactable = ($rel -match '\.json$'); leaks = @(Get-Leaks $fi.Name) })
 }
-# summary.json/redaction_report.json/bundle_manifest.json are text (redactable).
-foreach ($m in $manifest) { if ($m.file -match '\.json$') { $m.redactable = $true } }
+# The manifest describes itself too (it is bundled). It is metadata and cannot
+# carry its own checksum, so it is recorded with null sha and exempted from the
+# integrity gate below.
+[void]$manifest.Add([ordered]@{ file = 'bundle_manifest.json'; bytes = $null; sha256 = $null; redactable = $true; leaks = @('none (metadata; not self-hashed)') })
+# Integrity gate: every non-manifest file must have a checksum AND a known leak
+# profile. A failed hash or an 'unknown - review before sharing' entry flags the
+# bundle as needing manual review before it leaves the machine.
+$problems = @($manifest | Where-Object { ($_.file -ne 'bundle_manifest.json' -and -not $_.sha256) -or ($_.leaks -contains 'unknown - review before sharing') } | ForEach-Object { $_.file })
+$integrityVerified = ($problems.Count -eq 0)
 try {
   $manifestPath = Join-Path $OutDir 'bundle_manifest.json'
-  ([ordered]@{ generated = (Get-Date).ToString('o'); files = @($manifest) }) | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+  ([ordered]@{ generated = (Get-Date).ToString('o'); integrity_verified = $integrityVerified; problems = @($problems); files = @($manifest) }) | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
   Add-Inc 'bundle_manifest.json'
 } catch { Add-Skip 'bundle_manifest.json' $_.Exception.Message }
 
@@ -151,4 +197,6 @@ if ($ok) { $size = (Get-Item -LiteralPath $zip).Length }
     included    = @($included)
     skipped     = @($skipped)
     manifest    = @($manifest)
+    integrity_verified = $integrityVerified
+    needs_review = (-not $integrityVerified)
   }) | ConvertTo-Json -Depth 6 -Compress

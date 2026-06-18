@@ -14,12 +14,17 @@ Thanks for helping improve bsod-dx.
 ```bash
 npm install
 npm run build        # tsc + copy ps/resources to dist + stamp manifest version
-npm test             # node tests: signals / redact / util
+npm run lint         # eslint (src TS + test/script mjs)
+npm test             # node tests auto-discovered from test/**/*.test.mjs (signals / redact / util / tools / server smoke)
 npm run test:ps      # Pester: CPER decoder golden fixtures (Windows)
 npm run test:all     # both
 npx tsc --noEmit     # typecheck
 npm run schemas      # regenerate schemas/*.json from the zod input schemas
 ```
+
+New test files are picked up automatically by `npm test` (name them `*.test.mjs`
+under `test/`). If you change a tool's zod input schema, run `npm run schemas` and
+commit the regenerated `schemas/*.json` — CI fails on drift.
 
 ## Design invariants (please preserve)
 
@@ -35,10 +40,10 @@ npm run schemas      # regenerate schemas/*.json from the zod input schemas
 
 ## Pull requests
 
-- Keep changes focused; update `README.md` / `ARCHITECTURE.md` when the tool
-  surface or schema changes.
-- Ensure `npm run test:all` and `npx tsc --noEmit` pass. CI runs them on
-  `windows-latest`.
+- Keep changes focused; update `README.md` / `ARCHITECTURE.md` (and `CHANGELOG.md`
+  under `[Unreleased]`) when the tool surface or schema changes.
+- Ensure `npm run lint`, `npm run test:all`, and `npx tsc --noEmit` pass, and that
+  `schemas/` has no drift. CI runs them on `windows-latest`.
 
 ## Releasing (maintainers)
 

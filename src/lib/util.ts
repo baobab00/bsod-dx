@@ -14,16 +14,37 @@ export function toArray<T>(v: unknown): T[] {
 }
 
 /**
+ * Strictly parse a bugcheck stop code (HEX). Accepts an optional `0x` prefix and
+ * 1–16 hex digits; a bare value is hex (NOT decimal), so "124" -> 0x124. Returns
+ * the numeric value only when the whole string is valid hex AND the result is a
+ * safe integer; returns null for malformed input (e.g. "124xyz", which a lenient
+ * parseInt would silently truncate to 0x124) or values too large to represent
+ * exactly. Single source of truth for both normalizeBugcheckCode and signals.ts.
+ */
+export function parseBugcheckCode(code: string | null | undefined): number | null {
+  if (!code) return null;
+  const t = String(code).trim().toLowerCase();
+  if (!/^(?:0x)?[0-9a-f]{1,16}$/.test(t)) return null;
+  const hex = t.startsWith("0x") ? t.slice(2) : t;
+  if (hex.length === 0) return null;
+  const n = parseInt(hex, 16);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/**
  * Normalize a bugcheck code to canonical `0x` + 8 lowercase hex digits.
  * Bugcheck stop codes are HEX: "0x124", or a bare "124"/"133" is interpreted as
- * hex too (NOT decimal) so a non-0x-prefixed code maps to the right name.
+ * hex too (NOT decimal) so a non-0x-prefixed code maps to the right name. A code
+ * that is malformed or wider than a real 32-bit stop code is returned verbatim
+ * (trimmed/lowercased) rather than truncated — truncating 0x100000000 to
+ * 0x00000000 would mis-map it to a completely different bugcheck name.
  */
 export function normalizeBugcheckCode(code: string | null | undefined): string | null {
   if (!code) return null;
   const t = String(code).trim().toLowerCase();
-  const n = t.startsWith("0x") ? Number(t) : parseInt(t, 16);
-  if (!Number.isFinite(n) || n < 0) return t;
-  return "0x" + (n >>> 0).toString(16).padStart(8, "0");
+  const n = parseBugcheckCode(t);
+  if (n === null || n > 0xffffffff) return t;
+  return "0x" + n.toString(16).padStart(8, "0");
 }
 
 /**

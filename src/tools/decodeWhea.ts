@@ -3,7 +3,7 @@
 import { psScript } from "../lib/paths.js";
 import { platformGuard } from "../lib/platform.js";
 import { runPowerShellJson } from "../lib/powershell.js";
-import { redactToolResult } from "../lib/redact.js";
+import { redactToolResult, withRedaction } from "../lib/redact.js";
 import type { WheaDecodedRecord, WheaSeveritySummary } from "../lib/schema.js";
 import { jsonError, jsonResult, toArray } from "../lib/util.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -69,5 +69,5 @@ export async function decodeWhea(args: DecodeWheaArgs): Promise<CallToolResult> 
       : d;
 
   const { value, redaction } = redactToolResult(payload, args.redact);
-  return jsonResult(redaction ? { ...value, redaction } : value);
+  return jsonResult(withRedaction(value, redaction));
 }
