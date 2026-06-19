@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "bsod-dx",
   "display_name": "BSOD-DX",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Collects & analyzes Windows crash & hardware-error evidence (BSOD bugchecks, WHEA, boot timeline, minidumps). Read-only, no admin, no network.",
   "long_description": "BSOD-DX is a local, read-only Windows crash-diagnostics MCP server. It gathers crash and hardware-error evidence that can be collected safely without administrator rights — BugCheck (BSOD) codes, WHEA hardware-error records (decoded down to the failing component via CPER), boot/shutdown timeline, recent driver/update changes, CodeIntegrity blocks, GPU TDR / LiveKernelReports, and minidump headers — normalizes it into a compact JSON summary, and computes deterministic signals (with a plain-text verdict card and no-admin suspect-driver hypotheses) so the host LLM can analyze it without hallucinating. A validate_report tool re-derives and enforces the confidence ceiling. No network access. No system changes. Never recommends disabling security features.",
   "author": {

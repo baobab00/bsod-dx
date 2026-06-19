@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-06-19
+
 ### Added
 - WHEA CPER decode surfaces `memory_error_type` (WHEA_MEMERRTYPE — e.g. "Single-bit ECC"
   vs "Multi-bit ECC") for memory error sections, and maps the `WHEA_XPF_MCA_SECTION` GUID
@@ -231,7 +233,8 @@ Initial release.
 - `collect_crash_evidence` output is not redacted in-session (analysis needs it);
   use `build_support_bundle` for external handoff.
 
-[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/baobab00/bsod-dx/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/baobab00/bsod-dx/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/baobab00/bsod-dx/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/baobab00/bsod-dx/compare/v0.1.0...v0.2.0
