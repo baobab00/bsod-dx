@@ -278,7 +278,11 @@ export interface WheaDecodedSection {
   processor_error_type?: string | null;
   memory_physical_address?: string | null;
   memory_valid?: boolean;
-  /** Set when a section could not be decoded (e.g. SectionOffset out of bounds). */
+  /** WHEA_MEMERRTYPE (e.g. "Single-bit ECC", "Multi-bit ECC") when the memory
+   *  section's ErrorType is valid; null otherwise. */
+  memory_error_type?: string | null;
+  /** Set when a section could not be decoded (e.g. SectionOffset out of bounds) or
+   *  carries no error data (memory_no_error_data). */
   decode_status?: string | null;
 }
 

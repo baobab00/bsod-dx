@@ -21,6 +21,16 @@
 
 $script:CperPetMap = @{ 0 = 'Unknown'; 1 = 'Cache error'; 2 = 'TLB error'; 3 = 'Bus error'; 4 = 'Micro-architectural error' }
 $script:CperSevMap = @{ 0 = 'Recoverable'; 1 = 'Fatal'; 2 = 'Corrected'; 3 = 'Info' }
+# WHEA_MEMERRTYPE: Memory Error Section ErrorType (u8 @ section+0x48, gated by
+# ValidationBits bit14/0x4000). Distinguishes corrected single-bit from
+# uncorrectable multi-bit ECC, etc. (UEFI Appendix N / Windows SDK cper.h).
+$script:CperMemErrTypeMap = @{
+  0 = 'Unknown'; 1 = 'No error'; 2 = 'Single-bit ECC'; 3 = 'Multi-bit ECC';
+  4 = 'Single-symbol chipkill ECC'; 5 = 'Multi-symbol chipkill ECC'; 6 = 'Master abort';
+  7 = 'Target abort'; 8 = 'Parity error'; 9 = 'Watchdog timeout'; 10 = 'Invalid address';
+  11 = 'Mirror broken'; 12 = 'Memory sparing'; 13 = 'Scrub corrected error';
+  14 = 'Scrub uncorrected error'; 15 = 'Physical memory map-out event'
+}
 # Processor Generic section: component is refined by the error-type byte.
 $script:CperProcGenericGuid = '9876ccad-47b4-4bdb-b65e-16f193c4f3db'
 $script:CperGuidComponent = $null
@@ -38,6 +48,7 @@ function Initialize-CperGuidMap {
   # Embedded fallback (used to fill any gaps; never overrides the resource file).
   $fallback = @{
     '9876ccad-47b4-4bdb-b65e-16f193c4f3db' = 'cache'      # Processor Generic (error-type byte refines)
+    '8a1e1d01-42f9-4557-9c33-565e5cc3f7e8' = 'processor'  # WHEA_XPF_MCA (IA32/x64 Machine Check)
     'dc3ea0b0-a144-4797-b95b-53fa242b6e1d' = 'processor'  # Processor Specific (x86/x64)
     'e19e3d16-bc11-11e4-9caa-c2051d5d46b0' = 'processor'  # Processor Specific (ARM)
     'a5bc1114-6f64-4ede-b863-3e83ed7c83b1' = 'memory'     # Platform Memory
@@ -91,7 +102,6 @@ function Decode-CperRecord($evt) {
 
     $sections = New-Object System.Collections.ArrayList
     $procEt = $null
-    $comps = New-Object System.Collections.Generic.HashSet[string]
 
     # Section data must begin AFTER the header (0x80) + the descriptor table
     # (sc * 72 bytes). An offset that points earlier (e.g. 0, a common placeholder)
@@ -106,7 +116,7 @@ function Decode-CperRecord($evt) {
       $component = Get-CperComponentForGuid $g
       $offsetOk = ($so -ge $dataStart -and $so -lt $b.Length)
 
-      $petName = $null; $physAddr = $null; $memValid = $null; $decodeStatus = $null
+      $petName = $null; $physAddr = $null; $memValid = $null; $memErrType = $null; $decodeStatus = $null
       if ($g -eq $script:CperProcGenericGuid) {
         # Processor Generic: refine cache vs processor via the error-type byte.
         if ($offsetOk -and ($so + 0x0B -le $b.Length)) {
@@ -114,26 +124,41 @@ function Decode-CperRecord($evt) {
           if (-not $petName) { $petName = 'Unknown' }
           if (-not $procEt) { $procEt = $petName }
           $component = if ($petName -eq 'Cache error') { 'cache' } else { 'processor' }
-          [void]$comps.Add($component)
         } else {
           # Undecodable error-type byte: do NOT default to 'cache' (the most
           # alarming verdict). Mark unknown so it cannot bias classification.
           $component = 'unknown'; $decodeStatus = 'section_offset_out_of_bounds'
         }
       } elseif ($component -eq 'memory') {
-        # ValidationBits @ +0x00 (bit1 => PhysicalAddress valid); PhysicalAddress @ +0x10.
+        # Memory Error Section: ValidationBits(u64)@+0x00 (bit1 => PhysicalAddress
+        # @+0x10; bit14/0x4000 => ErrorType(u8)@+0x48, a WHEA_MEMERRTYPE). A section
+        # is a REAL memory fault only when ValidationBits != 0 AND, when ErrorType is
+        # valid, it is not No-error/Unknown. A ValidBits=0 placeholder (common on
+        # consumer firmware) carries no error data and must NOT be counted as a memory
+        # fault — note that gating on bit1/PhysicalAddress would WRONGLY drop a real
+        # error that merely omits the address. Out-of-range => undecodable.
         if ($offsetOk -and ($so + 0x18 -le $b.Length)) {
           $vb = [BitConverter]::ToUInt64($b, $so)
           $memValid = (($vb -band 0x2) -ne 0)
           if ($memValid) { $physAddr = ('0x{0:X}' -f [BitConverter]::ToUInt64($b, $so + 0x10)) }
-          [void]$comps.Add('memory')
+          $etByte = $null
+          if ((($vb -band 0x4000) -ne 0) -and ($so + 0x49 -le $b.Length)) {
+            $etByte = [int]$b[$so + 0x48]
+            $memErrType = $script:CperMemErrTypeMap[$etByte]
+            if (-not $memErrType) { $memErrType = "Unknown($etByte)" }
+          }
+          $hasError = ($vb -ne 0) -and -not (($null -ne $etByte) -and ($etByte -eq 0 -or $etByte -eq 1))
+          if (-not $hasError) {
+            # No-error placeholder: keep the per-section memory_valid/error_type detail
+            # for the host LLM, but do not classify it as a memory fault.
+            $component = 'unknown'; $decodeStatus = 'memory_no_error_data'
+          }
         } else {
           $component = 'unknown'; $decodeStatus = 'section_offset_out_of_bounds'
         }
-      } elseif ($component -ne 'unknown') {
-        # GUID-classified component (pcie/processor/firmware/...) — no section-data read.
-        [void]$comps.Add($component)
       }
+      # Other GUID-classified components (pcie/processor/firmware/platform) need no
+      # section-data read; their $component is already set from the GUID map.
 
       [void]$sections.Add([ordered]@{
           index                   = $s
@@ -142,11 +167,13 @@ function Decode-CperRecord($evt) {
           processor_error_type    = $petName
           memory_physical_address = $physAddr
           memory_valid            = $memValid
+          memory_error_type       = $memErrType
           decode_status           = $decodeStatus
         })
     }
 
-    $recordComp = Resolve-DominantComponent (Get-ComponentTally @($comps))
+    $recComps = Get-RecordFaultComponents $sections
+    $recordComp = Resolve-DominantComponent (Get-ComponentTally @($recComps))
 
     return [ordered]@{
       time                 = if ($evt.TimeCreated) { (Get-Date $evt.TimeCreated).ToString('o') } else { $null }
@@ -166,6 +193,22 @@ function Get-ComponentTally([string[]]$components) {
     if ($c -and $c -ne 'unknown') { $t[$c] = ([int]$t[$c]) + 1 }
   }
   return $t
+}
+
+# Reduce ONE record's per-section components to its de-duped fault-LOCUS set: drop
+# 'unknown'/undecodable sections, then collapse the cache<-processor hierarchy. A CPU
+# cache error (Processor-Generic) and a processor machine-check section (XPF_MCA /
+# Processor-Specific) in the SAME record are one fault reported at two granularities;
+# counting both would read a single cache fault as 'mixed', so the specific 'cache'
+# wins. Both collect.ps1 and decode-whea.ps1 build their cross-record tally from this,
+# so the rule applies once and consistently.
+function Get-RecordFaultComponents($sections) {
+  $set = @($sections | ForEach-Object { if ($_.component) { "$($_.component)".Trim().ToLower() } } |
+      Where-Object { $_ -and $_ -ne 'unknown' } | Sort-Object -Unique)
+  if (($set -contains 'cache') -and ($set -contains 'processor')) {
+    $set = @($set | Where-Object { $_ -ne 'processor' })
+  }
+  return $set
 }
 
 # Resolve a {component=count} tally to a single classification. A clearly dominant

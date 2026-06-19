@@ -11,6 +11,7 @@ BeforeAll {
   $script:MEM_GUID = 'a5bc1114-6f64-4ede-b863-3e83ed7c83b1'
   $script:PROC_GENERIC_GUID = '9876ccad-47b4-4bdb-b65e-16f193c4f3db'
   $script:PCIE_GUID = 'd995e954-bbc1-430f-ad91-b44dcb3c6f35'
+  $script:XPF_MCA_GUID = '8a1e1d01-42f9-4557-9c33-565e5cc3f7e8'
 
   function New-CperEvent([byte[]]$bytes, [datetime]$time = ([datetime]'2026-06-15T10:00:00')) {
     $hex = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
@@ -74,6 +75,38 @@ BeforeAll {
     [BitConverter]::GetBytes([uint64]0xABCD000).CopyTo($b, $dataStart + 0x10)  # PhysicalAddress
     return , $b
   }
+
+  # Flexible memory section: arbitrary ValidationBits + ErrorType byte (@+0x48) so a
+  # real error WITHOUT a physical address (bit1 clear) can be exercised. Buffer 0x140
+  # so section+0x48 is in bounds.
+  function New-MemoryCperVB([uint64]$vb, [uint64]$phys = 0, [int]$errType = 0, [int]$sevCode = 2) {
+    $b = New-Object byte[] 0x140
+    [BitConverter]::GetBytes([uint16]1).CopyTo($b, 0x0A)
+    [BitConverter]::GetBytes([uint32]$sevCode).CopyTo($b, 0x0C)
+    [BitConverter]::GetBytes([uint32]0xC8).CopyTo($b, 0x80)
+    ([Guid]$script:MEM_GUID).ToByteArray().CopyTo($b, 0x90)
+    [BitConverter]::GetBytes($vb).CopyTo($b, 0xC8)
+    [BitConverter]::GetBytes([uint64]0xCAFEF00DBAAD).CopyTo($b, 0xC8 + 0x08)   # ErrorStatus trap (must NOT be read)
+    [BitConverter]::GetBytes($phys).CopyTo($b, 0xC8 + 0x10)
+    $b[0xC8 + 0x48] = [byte]$errType
+    return , $b
+  }
+
+  # Two sections in one record: Processor-Generic 'Cache error' + XPF_MCA (processor),
+  # to exercise the cache<-processor hierarchy collapse (must read as 'cache', not 'mixed').
+  function New-CacheProcCper {
+    $b = New-Object byte[] 0x180
+    [BitConverter]::GetBytes([uint16]2).CopyTo($b, 0x0A)
+    [BitConverter]::GetBytes([uint32]2).CopyTo($b, 0x0C)
+    $dataStart = 0x80 + 2 * 72
+    [BitConverter]::GetBytes([uint32]$dataStart).CopyTo($b, 0x80)
+    ([Guid]$script:PROC_GENERIC_GUID).ToByteArray().CopyTo($b, 0x80 + 0x10)
+    $b[$dataStart + 0x0A] = [byte]1   # Cache error
+    $d1 = 0x80 + 72
+    [BitConverter]::GetBytes([uint32]($dataStart + 0x40)).CopyTo($b, $d1)
+    ([Guid]$script:XPF_MCA_GUID).ToByteArray().CopyTo($b, $d1 + 0x10)
+    return , $b
+  }
 }
 
 Describe 'Decode-CperRecord memory section' {
@@ -86,16 +119,75 @@ Describe 'Decode-CperRecord memory section' {
     $dec.sections[0].memory_physical_address | Should -Not -Be '0xCAFEF00DBAAD'
   }
 
-  It 'omits the physical address when ValidationBits bit1 is clear' {
+  It 'does NOT count an all-zero-ValidationBits memory section (placeholder, not a fault) (#7)' {
+    # ValidationBits=0 -> no error data. Keep the per-section detail but classify unknown
+    # so a placeholder cannot inflate component_distribution to memory/mixed.
     $dec = Decode-CperRecord (New-CperEvent (New-MemoryCper 0x12345000 $false 2))
-    $dec.component | Should -Be 'memory'
+    $dec.sections[0].component | Should -Be 'unknown'
+    $dec.sections[0].decode_status | Should -Be 'memory_no_error_data'
     $dec.sections[0].memory_valid | Should -BeFalse
     $dec.sections[0].memory_physical_address | Should -BeNullOrEmpty
+    $dec.component | Should -Be 'unknown'
   }
 
   It 'maps CPER ErrorSeverity codes (2=Corrected, 1=Fatal)' {
     (Decode-CperRecord (New-CperEvent (New-MemoryCper 0x1000 $true 2))).severity | Should -Be 'Corrected'
     (Decode-CperRecord (New-CperEvent (New-MemoryCper 0x1000 $true 1))).severity | Should -Be 'Fatal'
+  }
+}
+
+Describe 'Decode-CperRecord memory validity + error type (#7)' {
+  It 'still counts a real memory error that lacks a physical address (no over-narrowing)' {
+    # ValidationBits bit14 (ErrorType valid) set, bit1 (address) clear; multi-bit ECC.
+    $dec = Decode-CperRecord (New-CperEvent (New-MemoryCperVB ([uint64]0x4000) 0 3 2))
+    $dec.component | Should -Be 'memory'
+    $dec.sections[0].component | Should -Be 'memory'
+    $dec.sections[0].memory_valid | Should -BeFalse
+    $dec.sections[0].memory_physical_address | Should -BeNullOrEmpty
+    $dec.sections[0].memory_error_type | Should -Be 'Multi-bit ECC'
+  }
+
+  It 'does NOT count a memory section whose ErrorType is explicitly No-error' {
+    $dec = Decode-CperRecord (New-CperEvent (New-MemoryCperVB ([uint64]0x4000) 0 1 2))
+    $dec.sections[0].component | Should -Be 'unknown'
+    $dec.sections[0].decode_status | Should -Be 'memory_no_error_data'
+    $dec.component | Should -Be 'unknown'
+  }
+
+  It 'decodes ErrorType + physical address for a valid single-bit ECC error' {
+    # bit1 (address) + bit14 (ErrorType) set.
+    $dec = Decode-CperRecord (New-CperEvent (New-MemoryCperVB ([uint64]0x4002) ([uint64]0xABCD000) 2 2))
+    $dec.component | Should -Be 'memory'
+    $dec.sections[0].memory_valid | Should -BeTrue
+    $dec.sections[0].memory_physical_address | Should -Be '0xABCD000'
+    $dec.sections[0].memory_error_type | Should -Be 'Single-bit ECC'
+  }
+}
+
+Describe 'Decode-CperRecord component hierarchy (cache <- processor)' {
+  It 'collapses a cache error reported with its processor MCA section to cache (not mixed)' {
+    $dec = Decode-CperRecord (New-CperEvent (New-CacheProcCper))
+    $dec.section_count | Should -Be 2
+    $dec.sections[0].component | Should -Be 'cache'
+    $dec.sections[1].component | Should -Be 'processor'
+    $dec.component | Should -Be 'cache'
+  }
+}
+
+Describe 'Get-RecordFaultComponents' {
+  It 'drops unknown and collapses cache+processor to cache' {
+    $r = @(Get-RecordFaultComponents @(
+        [ordered]@{ component = 'unknown' },
+        [ordered]@{ component = 'cache' },
+        [ordered]@{ component = 'processor' }))
+    $r.Count | Should -Be 1
+    $r[0] | Should -Be 'cache'
+  }
+  It 'keeps genuinely distinct components (cache + pcie)' {
+    $r = @(Get-RecordFaultComponents @([ordered]@{ component = 'cache' }, [ordered]@{ component = 'pcie' }))
+    $r.Count | Should -Be 2
+    $r | Should -Contain 'cache'
+    $r | Should -Contain 'pcie'
   }
 }
 
@@ -211,6 +303,8 @@ Describe 'GUID map is driven by the shipped resource table' {
     Get-CperComponentForGuid $script:PCIE_GUID | Should -Be 'pcie'
     # Firmware GUID lives only in whea-section-guids.json, not the embedded fallback.
     Get-CperComponentForGuid '81212a96-09ed-4996-9471-8d729c8e69ed' | Should -Be 'firmware'
+    # WHEA_XPF_MCA (IA32/x64 Machine Check) -> processor.
+    Get-CperComponentForGuid $script:XPF_MCA_GUID | Should -Be 'processor'
   }
   It 'returns unknown for an unmapped GUID' {
     Get-CperComponentForGuid '00000000-0000-0000-0000-000000000000' | Should -Be 'unknown'

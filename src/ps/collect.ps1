@@ -346,13 +346,12 @@ foreach ($e in $toClassify) {
   $dec = Decode-CperRecord $e
   if ($dec) {
     [void]$classified.Add($dec)
-    # Tally distinct components PER RECORD (de-duped), matching Decode-CperRecord's
-    # per-record HashSet semantics: a record with N sections of the same component
-    # contributes +1, not +N, so one multi-descriptor firmware record cannot
-    # dominate the 60% classification. Components are normalized (trim/lowercase)
-    # and 'unknown'/undecodable sections are skipped.
-    $recComps = @($dec.sections | ForEach-Object { if ($_.component) { "$($_.component)".Trim().ToLower() } } |
-        Where-Object { $_ -and $_ -ne 'unknown' } | Sort-Object -Unique)
+    # Tally distinct FAULT components PER RECORD via the shared helper (de-duped +
+    # cache<-processor hierarchy collapse): a record contributes +1 per distinct fault
+    # locus, so one multi-descriptor record cannot dominate the 60% classification, and
+    # a cache error reported alongside its processor MCA section counts once as 'cache'
+    # (not 'mixed'). Placeholder/undecodable sections are 'unknown' and skipped.
+    $recComps = Get-RecordFaultComponents $dec.sections
     foreach ($c in $recComps) {
       $compTally[$c] = ([int]$compTally[$c]) + 1
     }

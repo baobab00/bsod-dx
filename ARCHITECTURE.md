@@ -112,11 +112,11 @@ WHEA-Logger 이벤트의 RawData에서 UEFI Common Platform Error Record를 직�
 - 헤더: SectionCount는 0x0A(u16), ErrorSeverity는 0x0C(u32, 값 0~3)
 - section descriptor: 0x80에서 시작해 72바이트 간격, SectionOffset은 +0x00(u32), SectionType GUID는 +0x10
 - Processor Generic section의 error type 바이트(section data +0x0A): 0=Unknown, 1=Cache, 2=TLB, 3=Bus, 4=Micro-arch
-- Memory section: ValidationBits(u64) +0x00, ErrorStatus(u64) +0x08, **PhysicalAddress(u64) +0x10** — 물리주소는 ValidationBits의 bit 1이 켜졌을 때만 유효
+- Memory section: ValidationBits(u64) +0x00, ErrorStatus(u64) +0x08, **PhysicalAddress(u64) +0x10**(ValidationBits bit 1이 켜졌을 때만 유효), **ErrorType(u8) +0x48**(bit 14/0x4000일 때 유효 → `memory_error_type`, 예: single-bit vs multi-bit ECC). 메모리 섹션은 ValidationBits=0이거나 ErrorType이 No-error/Unknown이면 **placeholder로 보고 메모리 결함으로 집계하지 않습니다**(물리주소 bit이 아니라 *실 에러 데이터*로 게이트 — 주소만 없는 진짜 메모리 오류는 여전히 집계).
 
 디코더는 신뢰 불가 바이너리를 파싱해 "ground truth"를 만드는 환각 방지 코어라, 골든 픽스처(정상 케이스)에 더해 **퍼즈 테스트**(랜덤·절단·기형 바이트 400개 + SectionOffset 스윕)가 *적대적* 입력에서도 디코더가 던지지 않고 부품/물리주소를 날조하지 않음을 고정합니다.
 
-부품 분류는 최근 일부가 아니라 **수집 기간 내 전(全) 레코드를 섹션 단위로 집계**해 산출하며(`component_distribution` 예: `{cache: 590, memory: 2}`), 표본 상한을 넘으면 `classification_sampled`로 표시합니다. BSOD 시간 상관에 쓰는 원시 WHEA 타임스탬프가 상한(5000)을 넘어 잘리면 `correlation_times_sampled`로 표시해 signals가 "상관이 과소평가될 수 있음" 캐비엇을 답니다. 골든 CPER 바이트 픽스처(`test/Cper.Tests.ps1`, Pester)가 오프셋·분류·severity 계약을 고정합니다.
+부품 분류는 최근 일부가 아니라 **수집 기간 내 전(全) 레코드를 섹션 단위로 집계**해 산출하며(`component_distribution` 예: `{cache: 590, memory: 2}`), 표본 상한을 넘으면 `classification_sampled`로 표시합니다. 레코드당 집계는 공유 헬퍼 `Get-RecordFaultComponents`가 담당해 (1) placeholder/미디코드(`unknown`) 섹션을 제외하고 (2) **cache←processor 계층을 접습니다** — 같은 레코드에 CPU cache 오류(Processor-Generic)와 그 머신체크(XPF_MCA/Processor-Specific) 섹션이 함께 보고되면 동일 결함의 두 표현이므로 구체적인 `cache`로 세어 `mixed` 오분류를 막습니다. BSOD 시간 상관에 쓰는 원시 WHEA 타임스탬프가 상한(5000)을 넘어 잘리면 `correlation_times_sampled`로 표시해 signals가 "상관이 과소평가될 수 있음" 캐비엇을 답니다. 골든 CPER 바이트 픽스처(`test/Cper.Tests.ps1`, Pester)가 오프셋·분류·severity 계약을 고정합니다.
 
 minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. signature는 PAGEDU64, BugCheckCode는 0x38(u32), 64비트 파라미터는 0x40, 0x48, 0x50, 0x58입니다. `analyze_minidump`는 코드에 파라미터 템플릿이 있는 흔한 버그체크(0xA/0xD1/0x50/0x7E/0x1E/0x3B/0x9F/0x19/0x124/0x133)에 한해 p1–p4의 의미를 `bugcheck_params_decoded`로 라벨링합니다(값 해석만, 추론 없음). CodeIntegrity 3033/3077(차단/감사) 이벤트에서는 차단된 이미지의 **leaf 파일명**만 추출해 `integrity.blocked_images`로 노출합니다(경로 미노출, 로케일 독립). 차단 이미지는 종종 양성이므로 지표를 올리지 않고 note로만 표면화합니다.
 
