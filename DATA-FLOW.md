@@ -41,6 +41,16 @@ LiveKernelReports, CodeIntegrity ┘  Node normalizes + computes
 | Minidump path (SMB egress) | `analyze_minidump`'s `dump_path` is validated to a local, absolute, drive-letter `.dmp` path; UNC/device paths are rejected, so opening a dump cannot trigger an outbound SMB connection (and an NTLM credential leak). |
 | Manifest | Declares no network permission (no `permissions` block) — asserted by the test. |
 
+**Scope of the guarantee.** "No network" is a property of the **local MCP server runtime**
+— `src/` (TypeScript) and `src/ps/` (PowerShell collectors), which is exactly what the
+static guard scans. It deliberately does **not** cover the CI contribution pipeline
+(`scripts/calibration-intake.mjs`, `.github/workflows/calibration-intake.yml`): that code
+runs on GitHub's infrastructure, never on the user's machine, and legitimately uses `git`
+and `gh` (which are network calls) to open a review PR. The intake script itself only reads
+the issue body and writes files; the network steps live in the workflow. Extending the
+no-network scan to those paths would therefore be incorrect, not safer — the boundary is
+intentional.
+
 ## Privacy boundary
 
 - In-session `collect_crash_evidence` output is **not** redacted (analysis needs the raw

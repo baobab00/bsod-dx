@@ -10,6 +10,7 @@ import {
   reprojectCalibrationCase,
   validateCalibrationCase,
   draftCorpusEntry,
+  caseValueTier,
   CALIBRATION_SCHEMA_VERSION,
 } from "../dist/lib/calibration.js";
 import { verifyNoLeak } from "../dist/lib/redact.js";
@@ -366,6 +367,26 @@ test("draftCorpusEntry: omits severity_summary when the projection lacks one (no
   assert.ok(
     !/"severity_summary"/.test(draftCorpusEntry(nullSev, 3)),
     "fabricated a zeroed severity_summary for a null-severity projection",
+  );
+});
+
+test("caseValueTier: tiers by confirmation + observation window (P3-2b)", () => {
+  assert.equal(
+    caseValueTier(mergedCase({ confirmation: "errors_stopped_after_change", observation_window_days: 21 })),
+    "gold",
+  );
+  // errors_stopped but only briefly observed -> not yet gold
+  assert.equal(
+    caseValueTier(mergedCase({ confirmation: "errors_stopped_after_change", observation_window_days: 5 })),
+    "confirmed",
+  );
+  assert.equal(
+    caseValueTier(mergedCase({ confirmation: "vendor_diagnostic", observation_window_days: 30 })),
+    "confirmed",
+  );
+  assert.equal(
+    caseValueTier(mergedCase({ confirmation: "unconfirmed", observation_window_days: 0 })),
+    "weak",
   );
 });
 

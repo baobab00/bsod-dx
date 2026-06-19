@@ -39,3 +39,31 @@ Append an entry to `CORPUS` in `test/corpus/cases.mjs`: a `name`, a `source`
 (run `npm run calibrate`, confirm the computed outputs are correct, then lock them).
 Prefer real, triaged crashes and mark synthetic ones as such; the value of this
 corpus grows directly with the share of real cases in it.
+
+## Contributed cases: what a label can and cannot calibrate
+
+Community cases arrive via the [issue form](../.github/ISSUE_TEMPLATE/calibration-case.yml)
+and the `calibration-intake` workflow as a **whitelist projection + a confirmed
+`root_cause` label**, landing in `test/corpus/contributed/` with a paste-ready draft
+entry (`case-<n>.draft.md`). Two structural limits bound how far that label can move a
+threshold — know them before promoting a case:
+
+- **Label → indicator is many-to-two.** The contributor picks one of 11 `root_cause`
+  values, but the scorer only emits a **hardware** and a **driver** indicator (plus a
+  confidence ceiling and the WHEA↔BSOD correlation). The draft maps
+  `cpu / cpu_cache / memory_dimm / firmware_microcode / psu / storage / thermal` →
+  `hardware`, `gpu_driver / other_driver` → `driver`, `software_os` → `software`,
+  `unresolved` → `inconclusive`. There is **no dedicated signal for thermal, psu,
+  storage, or software_os today**, so a case with one of those labels can only confirm
+  the coarse hardware/driver lean — it cannot tune a thermal/psu/etc. detector because
+  none exists. Treat those labels as markers for *future* signal work, not as something
+  the current thresholds can be fit to.
+
+- **The projection is lossy by design, so some knobs are un-sweepable from it.** To stay
+  PII-safe the projection drops raw per-event timestamps (`_raw_*_times`) and per-day
+  WHEA counts (`whea.by_day`). The `correlationStrongFraction` and `wheaBurstPerDay`
+  knobs read exactly those dropped fields, so a case reconstructed from a projection
+  **cannot** exercise them — the draft's reconstructed `evidence` reproduces only the
+  volume/severity/component and bugcheck-code signals. Re-deriving `expect` for such a
+  case (the manual promotion step) reflects this gap; do not expect the contributor's
+  reported correlation/burst values to reproduce.
