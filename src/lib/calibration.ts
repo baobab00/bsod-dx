@@ -271,8 +271,8 @@ export function validateCalibrationCase(obj: unknown): CalibrationValidation {
     if (!CONFIRMATIONS.includes(r.confirmation as Confirmation)) {
       errors.push(`resolution.confirmation must be one of: ${CONFIRMATIONS.join(", ")}`);
     }
-    if (typeof r.observation_window_days !== "number" || r.observation_window_days < 0) {
-      errors.push("resolution.observation_window_days must be a number >= 0");
+    if (!Number.isFinite(r.observation_window_days) || (r.observation_window_days as number) < 0) {
+      errors.push("resolution.observation_window_days must be a finite number >= 0");
     }
     if (!SELF_CONFIDENCES.includes(r.self_confidence as SelfConfidence)) {
       errors.push(`resolution.self_confidence must be one of: ${SELF_CONFIDENCES.join(", ")}`);
