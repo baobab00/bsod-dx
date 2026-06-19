@@ -3,13 +3,17 @@
 // merges + gates a submission.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import {
   projectCalibrationCase,
   reprojectCalibrationCase,
   validateCalibrationCase,
+  draftCorpusEntry,
   CALIBRATION_SCHEMA_VERSION,
 } from "../dist/lib/calibration.js";
 import { verifyNoLeak } from "../dist/lib/redact.js";
+import { buildCalibrationCase } from "../dist/tools/buildSupportBundle.js";
 import {
   parseIssueForm,
   extractJson,
@@ -318,4 +322,97 @@ test("intake: rejects a blank observation window (Number('') === 0 guard) (P1-4)
   const r = intakeCheck(body);
   assert.equal(r.ok, false);
   assert.ok(r.errors.some((e) => /observation_window_days/.test(e)), JSON.stringify(r.errors));
+});
+
+// --- P2-2: draft corpus-entry generation ----------------------------------
+function mergedCase(over) {
+  return {
+    ...projObj(),
+    resolution: {
+      root_cause: "cpu_cache",
+      confirmation: "errors_stopped_after_change",
+      observation_window_days: 21,
+      self_confidence: "high",
+      ...over,
+    },
+    consent: true,
+  };
+}
+
+test("draftCorpusEntry: maps root_cause->label, expect is a TODO, lost signals flagged (P2-2)", () => {
+  const md = draftCorpusEntry(mergedCase(), 7);
+  assert.match(md, /contributed:case-7/);
+  assert.match(md, /"source": "contributed"/);
+  assert.match(md, /"label": "hardware"/); // cpu_cache -> hardware
+  assert.match(md, /"expect": "TODO/); // never auto-filled
+  assert.match(md, /cannot\b.*\breproduce/i); // lost-signal caveat is present
+  assert.match(md, /"total": 22/); // reconstructed bugcheck total (sample = 22)
+});
+
+test("draftCorpusEntry: label mapping covers driver / software / inconclusive classes", () => {
+  assert.match(draftCorpusEntry(mergedCase({ root_cause: "gpu_driver" }), 1), /"label": "driver"/);
+  assert.match(draftCorpusEntry(mergedCase({ root_cause: "software_os" }), 1), /"label": "software"/);
+  assert.match(draftCorpusEntry(mergedCase({ root_cause: "unresolved" }), 1), /"label": "inconclusive"/);
+});
+
+test("draftCorpusEntry: omits severity_summary when the projection lacks one (no fabricated zeros)", () => {
+  // A fabricated all-zero tally would make computeSignals score WHEA actionable=0
+  // instead of falling back to wheaTotal — silently zeroing the hardware signal.
+  const withSev = mergedCase(); // the sample projection carries a severity_summary
+  assert.match(draftCorpusEntry(withSev, 4), /"severity_summary"/);
+  const nullSev = mergedCase();
+  nullSev.signals.whea.severity_summary = null;
+  nullSev.signals.whea.total = 60;
+  assert.ok(
+    !/"severity_summary"/.test(draftCorpusEntry(nullSev, 3)),
+    "fabricated a zeroed severity_summary for a null-severity projection",
+  );
+});
+
+// --- P2-3: build_support_bundle calibration mode skips writing a flagged case --
+test("buildCalibrationCase: a flagged (needs_review) projection is NOT written to disk (P2-3)", async () => {
+  const ev = sampleEvidence();
+  // Force the leak self-check to trip by letting the PC name survive into a
+  // whitelisted field (board). The file must then be skipped, not written.
+  ev.system_env.pc_name = "ZZZSECRETHOST";
+  ev.system_env.board = "ZZZSECRETHOST Mainboard";
+  const res = await buildCalibrationCase(ev, /* dryRun */ false);
+  const out = res.structuredContent;
+  assert.equal(out.needs_review, true, JSON.stringify(out.leak_check));
+  assert.equal(out.written, false);
+  assert.match(out.warning, /NOT WRITTEN/);
+});
+
+test("buildCalibrationCase: a clean projection IS written to a temp dir (P2-3 positive path)", async () => {
+  // Neutralize ambient identifiers so the leak self-check is deterministic
+  // regardless of the runner's USERNAME/USERDOMAIN (contextFromEnv reads them).
+  const saved = {
+    u: process.env.USERNAME,
+    d: process.env.USERDOMAIN,
+    dns: process.env.USERDNSDOMAIN,
+  };
+  delete process.env.USERNAME;
+  delete process.env.USERDOMAIN;
+  delete process.env.USERDNSDOMAIN;
+  let outDir;
+  try {
+    const ev = sampleEvidence();
+    ev.system_env.pc_name = "UNIQUEHOSTZZZ"; // not a substring of the projection
+    const res = await buildCalibrationCase(ev, /* dryRun */ false);
+    const out = res.structuredContent;
+    assert.equal(out.needs_review, false, JSON.stringify(out.leak_check));
+    assert.equal(out.written, true);
+    outDir = out.out_dir;
+    assert.ok(outDir, "out_dir should be set on a clean write");
+    const written = JSON.parse(readFileSync(join(outDir, "calibration-case.json"), "utf8"));
+    assert.equal(written.signals.whea.total, 333);
+  } finally {
+    if (saved.u === undefined) delete process.env.USERNAME;
+    else process.env.USERNAME = saved.u;
+    if (saved.d === undefined) delete process.env.USERDOMAIN;
+    else process.env.USERDOMAIN = saved.d;
+    if (saved.dns === undefined) delete process.env.USERDNSDOMAIN;
+    else process.env.USERDNSDOMAIN = saved.dns;
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  }
 });
