@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "description": "WHEA / UEFI CPER (Common Platform Error Record) lookup. Section type GUIDs map to the failing component class. Keys are lowercase GUIDs (no braces). Also includes the CPER severity and processor-error-type enums the decoder uses. Offsets: header 0x0A=SectionCount(u16), 0x0C=ErrorSeverity(u32, values 0-3); section descriptor at 0x80 + n*72, +0x00=SectionOffset(u32), +0x10=SectionType GUID; Processor Generic error-type byte at sectionData+0x0A; Memory section: ValidationBits(u64)@+0x00 (bit1 gates PhysicalAddress), ErrorStatus(u64)@+0x08, PhysicalAddress(u64)@+0x10.",
+  "description": "WHEA / UEFI CPER (Common Platform Error Record) lookup. Section type GUIDs map to the failing component class. Keys are lowercase GUIDs (no braces). Also includes the CPER severity and processor-error-type enums the decoder uses. Offsets: header 0x0A=SectionCount(u16), 0x0C=ErrorSeverity(u32, values 0-3); section descriptor at 0x80 + n*72, +0x00=SectionOffset(u32), +0x10=SectionType GUID; Processor Generic error-type byte at sectionData+0x0A; Memory section: ValidationBits(u64)@+0x00 (bit1 gates PhysicalAddress, bit14/0x4000 gates ErrorType), ErrorStatus(u64)@+0x08, PhysicalAddress(u64)@+0x10, ErrorType(u8)@+0x48 (WHEA_MEMERRTYPE). A section with ValidationBits=0 (or ErrorType=No-error/Unknown) is a placeholder and is NOT classified as a memory fault.",
   "error_severity": {
     "0": "Recoverable",
     "1": "Fatal",
@@ -14,11 +14,19 @@
     "3": "Bus error",
     "4": "Micro-architectural error"
   },
+  "memory_error_type": {
+    "0": "Unknown", "1": "No error", "2": "Single-bit ECC", "3": "Multi-bit ECC",
+    "4": "Single-symbol chipkill ECC", "5": "Multi-symbol chipkill ECC", "6": "Master abort",
+    "7": "Target abort", "8": "Parity error", "9": "Watchdog timeout", "10": "Invalid address",
+    "11": "Mirror broken", "12": "Memory sparing", "13": "Scrub corrected error",
+    "14": "Scrub uncorrected error", "15": "Physical memory map-out event"
+  },
   "sections": {
     "9876ccad-47b4-4bdb-b65e-16f193c4f3db": { "component": "cache", "note": "Processor Generic. The error-type byte distinguishes Cache/TLB/Bus/Micro-arch. 'Cache error' points to a CPU cache fault." },
     "dc3ea0b0-a144-4797-b95b-53fa242b6e1d": { "component": "processor", "note": "Processor Specific (IA32/x64). Intel/AMD x86-64 processor error." },
     "e19e3d16-bc11-11e4-9caa-c2051d5d46b0": { "component": "processor", "note": "Processor Specific (ARM)." },
     "e429faf1-3cb7-11d4-bca7-0080c73c8881": { "component": "processor", "note": "Processor Specific (Itanium/IPF, legacy)." },
+    "8a1e1d01-42f9-4557-9c33-565e5cc3f7e8": { "component": "processor", "note": "WHEA_XPF_MCA_SECTION — IA32/x64 Machine Check (Microsoft-defined). Often co-reported with a Processor-Generic 'Cache error' section describing the same fault; the decoder collapses cache+processor in one record to the specific 'cache'." },
     "a5bc1114-6f64-4ede-b863-3e83ed7c83b1": { "component": "memory", "note": "Platform Memory. ValidationBits(u64)@+0x00 bit1 gates PhysicalAddress(u64)@+0x10 (ErrorStatus is @+0x08); the address is often a placeholder (ValidBits=0)." },
     "61ec04fc-48e6-d813-25c9-8daa44750b12": { "component": "memory", "note": "Platform Memory 2 (extended memory error section)." },
     "d995e954-bbc1-430f-ad91-b44dcb3c6f35": { "component": "pcie", "note": "PCI Express. PCIe device/link error (GPU, NVMe, add-in cards, etc.)." },

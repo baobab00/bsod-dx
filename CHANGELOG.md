@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- WHEA CPER decode surfaces `memory_error_type` (WHEA_MEMERRTYPE — e.g. "Single-bit ECC"
+  vs "Multi-bit ECC") for memory error sections, and maps the `WHEA_XPF_MCA_SECTION` GUID
+  (`8a1e1d01-…`, IA32/x64 Machine Check) to the `processor` component.
+
+### Fixed
+- WHEA component classification no longer counts an all-zero / placeholder memory error
+  section (ValidationBits = 0, or ErrorType = No-error/Unknown) as a memory fault. A
+  placeholder previously inflated `component_distribution` and biased a cache-dominant
+  machine to `mixed`. The gate is real error data, NOT the physical-address bit, so a
+  genuine DRAM error that merely omits the address is still counted. Also collapses the
+  **cache←processor** hierarchy: a CPU cache error reported alongside its processor
+  machine-check section in the *same* record now classifies as the specific `cache`, not
+  `mixed`. (The per-record fault tally is now a single shared `Get-RecordFaultComponents`
+  used by both `collect.ps1` and `decode-whea.ps1`.)
+
 ## [0.3.0] - 2026-06-19
 
 ### Added
