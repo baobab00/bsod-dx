@@ -1,0 +1,83 @@
+name: Calibration intake
+
+# Auto-process "Calibration case" issue submissions: parse the form, leak-scan +
+# schema-validate the pasted projection, and (on success) open a PR adding it to
+# the contributed-case inbox for human review. Never auto-merges; never sends data
+# anywhere. Re-runs on edit so a contributor can fix a rejection.
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: calibration-intake-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  intake:
+    if: contains(github.event.issue.labels.*.name, 'calibration-case')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (the intake script imports the compiled validator/leak-scan)
+        run: npm run build
+
+      - name: Parse & validate the submission
+        id: intake
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: node scripts/calibration-intake.mjs
+
+      - name: Open / update PR on success
+        if: steps.intake.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          CASE_PATH: ${{ steps.intake.outputs.path }}
+          SUMMARY: ${{ steps.intake.outputs.summary }}
+        run: |
+          set -euo pipefail
+          branch="calibration/case-${ISSUE_NUMBER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add "$CASE_PATH"
+          if git diff --cached --quiet; then
+            echo "No change in $CASE_PATH; skipping."
+            exit 0
+          fi
+          git commit -m "data(calibration): add contributed case from #${ISSUE_NUMBER}"
+          git push -f origin "$branch"
+          existing=$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // empty')
+          if [ -n "$existing" ]; then
+            pr_url="$existing"
+          else
+            pr_url=$(gh pr create --base main --head "$branch" \
+              --title "Calibration case from #${ISSUE_NUMBER}" \
+              --body "Automated intake of #${ISSUE_NUMBER}. ${SUMMARY}. Passed the leak-scan + schema check. **Human review required** before promotion into the scored corpus (test/corpus/cases.mjs)." \
+              --label calibration-case)
+          fi
+          gh issue comment "$ISSUE_NUMBER" --body "✅ Thanks — your calibration case passed the automated leak-scan + schema check and is proposed in ${pr_url} for maintainer review. (${SUMMARY})"
+
+      - name: Comment on rejection
+        if: steps.intake.outputs.ok == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REASON: ${{ steps.intake.outputs.reason }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "$(printf 'The automated intake could not accept this submission yet:\n\n%s\n\nEdit the issue to fix these and it will re-run automatically. (Nothing was stored.)' "$REASON")"
