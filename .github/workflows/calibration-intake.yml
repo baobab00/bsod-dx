@@ -1,26 +1,36 @@
 name: Calibration intake
 
 # Auto-process "Calibration case" issue submissions: parse the form, leak-scan +
-# schema-validate the pasted projection, and (on success) open a PR adding it to
-# the contributed-case inbox for human review. Never auto-merges; never sends data
-# anywhere. Re-runs on edit so a contributor can fix a rejection.
+# schema-validate the pasted projection, and (for a TRUSTED author) open a PR
+# adding it to the contributed-case inbox for human review. Never auto-merges;
+# never sends data anywhere. Re-runs on edit so a contributor can fix a rejection.
 on:
   issues:
     types: [opened, edited, labeled]
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+# Least privilege by default: the top level grants nothing, and each job opts into
+# only the scopes it needs. The job that processes the UNTRUSTED issue text gets
+# read-only access; only the publish/feedback jobs can write.
+permissions: {}
 
 concurrency:
   group: calibration-intake-${{ github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
+  # 1) Parse + validate the submission with NO write access. Produces the case
+  #    file + a draft corpus entry and exposes the verdict as job outputs.
   intake:
     if: contains(github.event.issue.labels.*.name, 'calibration-case')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.intake.outputs.ok }}
+      reason: ${{ steps.intake.outputs.reason }}
+      path: ${{ steps.intake.outputs.path }}
+      draft_path: ${{ steps.intake.outputs.draft_path }}
+      summary: ${{ steps.intake.outputs.summary }}
     steps:
       - uses: actions/checkout@v4
 
@@ -42,22 +52,62 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: node scripts/calibration-intake.mjs
 
-      - name: Open / update PR on success
+      - name: Upload the validated case + draft entry
         if: steps.intake.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: calibration-case-${{ github.event.issue.number }}
+          path: |
+            ${{ steps.intake.outputs.path }}
+            ${{ steps.intake.outputs.draft_path }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # 2) Open / update the PR — only for a submission from a TRUSTED author. The case
+  #    file is built from issue text, so auto-creating branches/PRs from anonymous
+  #    input is the abuse vector (runner/PR spam — not code execution; Linux runners
+  #    are free, so not a billing DoS). The case file is taken from the artifact, so
+  #    this write-scoped job never re-processes the untrusted issue body.
+  publish:
+    needs: intake
+    if: >-
+      needs.intake.outputs.ok == 'true' &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the validated case + draft entry
+        uses: actions/download-artifact@v4
+        with:
+          name: calibration-case-${{ github.event.issue.number }}
+          path: intake-artifact
+
+      - name: Open / update PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          CASE_PATH: ${{ steps.intake.outputs.path }}
-          SUMMARY: ${{ steps.intake.outputs.summary }}
+          CASE_PATH: ${{ needs.intake.outputs.path }}
+          DRAFT_PATH: ${{ needs.intake.outputs.draft_path }}
+          SUMMARY: ${{ needs.intake.outputs.summary }}
         run: |
           set -euo pipefail
           branch="calibration/case-${ISSUE_NUMBER}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add "$CASE_PATH"
+          # download-artifact may flatten to the artifact root or preserve paths;
+          # locate each file by name so the copy works either way.
+          mkdir -p "$(dirname "$CASE_PATH")"
+          cp "$(find intake-artifact -name "$(basename "$CASE_PATH")" -type f | head -n1)" "$CASE_PATH"
+          cp "$(find intake-artifact -name "$(basename "$DRAFT_PATH")" -type f | head -n1)" "$DRAFT_PATH"
+          git add "$CASE_PATH" "$DRAFT_PATH"
           if git diff --cached --quiet; then
-            echo "No change in $CASE_PATH; skipping."
+            echo "No change in the case files; skipping."
             exit 0
           fi
           git commit -m "data(calibration): add contributed case from #${ISSUE_NUMBER}"
@@ -68,16 +118,54 @@ jobs:
           else
             pr_url=$(gh pr create --base main --head "$branch" \
               --title "Calibration case from #${ISSUE_NUMBER}" \
-              --body "Automated intake of #${ISSUE_NUMBER}. ${SUMMARY}. Passed the leak-scan + schema check. **Human review required** before promotion into the scored corpus (test/corpus/cases.mjs)." \
+              --body "Automated intake of #${ISSUE_NUMBER}. ${SUMMARY}. Passed the leak-scan + schema check (whitelist re-projection applied). A DRAFT \`cases.mjs\` entry is included (\`${DRAFT_PATH}\`, \`expect\` left as a TODO). **Human review required** before promotion into the scored corpus (test/corpus/cases.mjs)." \
               --label calibration-case)
           fi
           gh issue comment "$ISSUE_NUMBER" --body "✅ Thanks — your calibration case passed the automated leak-scan + schema check and is proposed in ${pr_url} for maintainer review. (${SUMMARY})"
 
-      - name: Comment on rejection
-        if: steps.intake.outputs.ok == 'false'
+  # 3) Comment on the two non-publish outcomes, with only issues:write: a rejected
+  #    submission (so the contributor can fix it) or a valid one from an untrusted
+  #    author (so a maintainer knows to shepherd it; no PR is auto-opened).
+  feedback:
+    needs: intake
+    if: >-
+      needs.intake.outputs.ok == 'false' ||
+      (needs.intake.outputs.ok == 'true' &&
+       !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association))
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Comment on the issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          REASON: ${{ steps.intake.outputs.reason }}
+          OK: ${{ needs.intake.outputs.ok }}
+          REASON: ${{ needs.intake.outputs.reason }}
+          SUMMARY: ${{ needs.intake.outputs.summary }}
         run: |
-          gh issue comment "$ISSUE_NUMBER" --body "$(printf 'The automated intake could not accept this submission yet:\n\n%s\n\nEdit the issue to fix these and it will re-run automatically. (Nothing was stored.)' "$REASON")"
+          set -euo pipefail
+          if [ "$OK" = "true" ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "$(printf 'Thanks — your calibration case passed the automated leak-scan + schema check (%s). A maintainer will review it and open the PR manually if it should be added to the corpus (no PR is opened automatically for community submissions). Nothing was auto-merged.' "$SUMMARY")"
+          else
+            gh issue comment "$ISSUE_NUMBER" --body "$(printf 'The automated intake could not accept this submission yet:\n\n%s\n\nEdit the issue to fix these and it will re-run automatically. (Nothing was stored.)' "$REASON")"
+          fi
+
+  # 4) If the intake job itself FAILED (a transient infra error — npm ci/build, or
+  #    a throw before the verdict was emitted), tell the contributor to retry.
+  #    Without this, publish AND feedback both require a successful intake, so a
+  #    valid submission would be dropped silently. Only needs issues:write.
+  intake-error:
+    needs: intake
+    if: always() && needs.intake.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Comment on a transient intake failure
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh issue comment "$ISSUE_NUMBER" --body "The automated intake hit a transient error and could not process this submission yet (nothing was stored). Edit the issue (any change) to re-run it; if it keeps failing, a maintainer will take a look."

@@ -401,6 +401,130 @@ export function reprojectCalibrationCase(input: unknown): CalibrationCase {
   };
 }
 
+// --- Draft corpus-entry generation (promotion aid) --------------------------
+// Promoting a contributed case into the scored corpus (test/corpus/cases.mjs)
+// means a maintainer hand-writing a RawCollection `evidence` + the expected
+// deterministic outputs — the real bottleneck. draftCorpusEntry cuts that toil by
+// reconstructing what the projection still carries, but it is deliberately NOT a
+// promotion: `expect` is left as a TODO because the projection dropped the raw
+// timestamps / per-day counts / SMART rows the scorer needs, so WHEA-BSOD
+// correlation, burst, and disk signals CANNOT be reproduced and must be re-derived
+// from a real scorer run — never copied from the contributor's reported values.
+
+/** Coarse map from the confirmed root cause to the scorer's descriptive label. */
+const ROOT_CAUSE_TO_LABEL: Record<RootCause, string> = {
+  cpu: "hardware",
+  cpu_cache: "hardware",
+  memory_dimm: "hardware",
+  firmware_microcode: "hardware",
+  psu: "hardware",
+  storage: "hardware",
+  thermal: "hardware",
+  gpu_driver: "driver",
+  other_driver: "driver",
+  software_os: "software",
+  unresolved: "inconclusive",
+};
+
+/**
+ * Render a paste-ready DRAFT test/corpus/cases.mjs entry (as Markdown) from a
+ * merged calibration case. Pure (no I/O); the intake writes the result to
+ * case-<n>.draft.md. `expect` is intentionally a TODO and the lossy reconstruction
+ * is flagged loudly — promotion stays a deliberate human step.
+ */
+export function draftCorpusEntry(c: CalibrationCase, issueNumber: number | string): string {
+  const r = c.resolution;
+  const rootCause = (r?.root_cause ?? "unresolved") as RootCause;
+  const label = ROOT_CAUSE_TO_LABEL[rootCause] ?? "inconclusive";
+  const s = c.signals;
+  const d = s.derived;
+
+  // Best-effort RawCollection skeleton: faithful for volume/code signals, but the
+  // dropped fields below are left empty (they cannot be recovered from a projection).
+  const evidence = {
+    bugchecks: {
+      total: s.bugchecks.total,
+      by_code: s.bugchecks.by_code.map((b) => ({
+        code: b.code,
+        name: "",
+        count: b.count,
+        first: null,
+        last: null,
+      })),
+      events: [],
+    },
+    whea: {
+      total: s.whea.total,
+      by_day: [], // LOST: per-day counts (burst signal not reproducible)
+      decoded_sample: [],
+      component_classification: s.whea.component_classification,
+      component_distribution: s.whea.component_distribution ?? {},
+      classified_records: s.whea.classified_records ?? 0,
+      // Include the severity tally only when the projection carried one. Fabricating
+      // an all-zero tally would make computeSignals score WHEA actionable=0 (the
+      // all-zero object is truthy) instead of falling back to wheaTotal — silently
+      // zeroing the hardware-volume signal. Omitting it preserves that fallback so
+      // the reconstruction matches the original scorer.
+      ...(s.whea.severity_summary ? { severity_summary: s.whea.severity_summary } : {}),
+    },
+    timeline: {
+      crashes: { count: s.timeline.crashes },
+      dirty_shutdowns: { count: s.timeline.dirty_shutdowns },
+      boot_loop_detected: s.timeline.boot_loop_detected,
+    },
+    memory_diagnostics: { last_result: s.memory_diagnostic },
+    storage: { disks: [], reliability_counters_available: false }, // LOST: raw SMART rows
+    changes: { recent_hotfixes: [], recent_drivers: [] }, // LOST
+    integrity: { codeintegrity_events_by_id: [] },
+    collection_meta: { time_window_days: s.window_days, skipped: [], errors: [] },
+    _raw_bugcheck_times: [], // LOST: correlation not reproducible
+    _raw_whea_times: [],
+  };
+
+  const entry = {
+    name: `contributed:case-${issueNumber}`,
+    source: "contributed",
+    label,
+    note:
+      `Contributed case #${issueNumber} — root_cause=${rootCause}, ` +
+      `confirmation=${r?.confirmation ?? "?"}, observation_window=${r?.observation_window_days ?? "?"}d, ` +
+      `self_confidence=${r?.self_confidence ?? "?"}. Reconstructed from a projection: raw ` +
+      `timestamps / per-day counts / SMART rows are absent, so WHEA-BSOD correlation, burst, and ` +
+      `disk signals cannot be reproduced — verify before trusting.`,
+    evidence,
+    expect: "TODO: replace with a verified computeSignals(evidence, DEFAULT_THRESHOLDS) run",
+  };
+
+  return [
+    `# Draft corpus entry — contributed case #${issueNumber}`,
+    "",
+    "Auto-generated from the contributed projection. **Not** loaded by `cases.mjs` /",
+    "`npm run calibrate`. Promotion is a deliberate maintainer step — never automatic:",
+    "",
+    "1. Review the case for plausibility and confirmation strength.",
+    "2. Replace `expect` with the deterministic outputs of a real",
+    "   `computeSignals(evidence, DEFAULT_THRESHOLDS)` run — do **not** copy the",
+    "   contributor's reported values blindly.",
+    "3. Move the entry into `test/corpus/cases.mjs`.",
+    "",
+    "⚠️ The projection dropped raw timestamps, per-day WHEA counts, and SMART rows, so the",
+    "reconstructed `evidence` **cannot** reproduce WHEA↔BSOD correlation, WHEA burst, or disk",
+    "signals. The contributor's tool reported (reference only — verify, do not trust):",
+    "",
+    "```",
+    `hardware_indicator         = ${d.hardware_indicator}`,
+    `driver_indicator           = ${d.driver_indicator}`,
+    `confidence                 = ${d.confidence}`,
+    `whea_bsod_time_correlation = ${s.whea.bsod_time_correlation}`,
+    "```",
+    "",
+    "```js",
+    JSON.stringify(entry, null, 2) + ",",
+    "```",
+    "",
+  ].join("\n");
+}
+
 export interface CalibrationValidation {
   ok: boolean;
   errors: string[];

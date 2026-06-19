@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { validateCalibrationCase, reprojectCalibrationCase } from "../dist/lib/calibration.js";
+import { validateCalibrationCase, reprojectCalibrationCase, draftCorpusEntry } from "../dist/lib/calibration.js";
 import { verifyNoLeak } from "../dist/lib/redact.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -156,15 +156,19 @@ function main() {
 
   mkdirSync(CONTRIBUTED_DIR, { recursive: true });
   const rel = `test/corpus/contributed/case-${issueNumber}.json`;
-  const path = resolve(REPO_ROOT, rel);
-  writeFileSync(path, JSON.stringify(result.case, null, 2) + "\n", "utf8");
+  writeFileSync(resolve(REPO_ROOT, rel), JSON.stringify(result.case, null, 2) + "\n", "utf8");
+  // Also emit a paste-ready DRAFT cases.mjs entry to cut maintainer transcription
+  // toil. `expect` is left as a TODO and promotion stays manual (see draftCorpusEntry).
+  const draftRel = `test/corpus/contributed/case-${issueNumber}.draft.md`;
+  writeFileSync(resolve(REPO_ROOT, draftRel), draftCorpusEntry(result.case, issueNumber), "utf8");
   setOutput("ok", "true");
   setOutput("path", rel);
+  setOutput("draft_path", draftRel);
   setOutput(
     "summary",
     `root_cause=${result.case.resolution.root_cause}, confirmation=${result.case.resolution.confirmation}, window=${result.case.resolution.observation_window_days}d`,
   );
-  console.error(`intake accepted -> ${rel}`);
+  console.error(`intake accepted -> ${rel} (+ ${draftRel})`);
 }
 
 // Run only as a CLI, not when imported by tests.

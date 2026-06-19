@@ -82,7 +82,7 @@ const DRY_RUN_PLAN = [
  * return it inline, and — unless dry_run — also write it to a temp dir with the
  * contribution instructions. Never zips, never touches the network.
  */
-async function buildCalibrationCase(
+export async function buildCalibrationCase(
   evidence: CrashEvidence,
   dryRun: boolean,
 ): Promise<CallToolResult> {
@@ -114,6 +114,28 @@ async function buildCalibrationCase(
         reviewPrefix +
         baseWarning +
         " DRY RUN — nothing was written. Call again with dry_run=false to also save calibration-case.json to a temp folder.",
+    });
+  }
+
+  // P2-3: if the self-check flagged the projection, do NOT persist a file. The
+  // HOW-TO-CONTRIBUTE.txt describes the output as reviewed-and-shareable, so
+  // writing it for a flagged case would leave a reassuring file on disk that
+  // contradicts the gate. Stay consistent with dry-run (never writes) and the CI
+  // intake (rejects on a leak); return the flagged projection inline for review.
+  if (needs_review) {
+    return jsonResult({
+      ok: true,
+      purpose: "calibration",
+      dry_run: false,
+      written: false,
+      needs_review: true,
+      leak_check,
+      calibration_case: projection,
+      how_to_contribute: HOW_TO_CONTRIBUTE,
+      warning:
+        reviewPrefix +
+        baseWarning +
+        " NOT WRITTEN — the self-check flagged the projection, so nothing was saved to disk; resolve the flagged identifiers before contributing.",
     });
   }
 
