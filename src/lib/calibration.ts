@@ -33,7 +33,7 @@ export const ROOT_CAUSES = [
 ] as const;
 export type RootCause = (typeof ROOT_CAUSES)[number];
 
-/** How the root cause was confirmed (weights the case; "unconfirmed" is low-value). */
+/** How the root cause was confirmed (deprioritized in manual review; "unconfirmed" is lowest-value). */
 export const CONFIRMATIONS = [
   "errors_stopped_after_change",
   "vendor_diagnostic",
@@ -102,7 +102,12 @@ export interface CalibrationResolution {
   confirmation: Confirmation;
   observation_window_days: number;
   self_confidence: SelfConfidence;
-  action_taken: string;
+  // Optional free text. The issue-form intake does NOT store it — it is the
+  // easiest place for regex-missable PII (names, hostnames, asset tags) to enter
+  // the public corpus, so it stays in the issue for human reviewers instead (see
+  // scripts/calibration-intake.mjs). Curated corpus entries may set it, in which
+  // case validateCalibrationCase bounds its length.
+  action_taken?: string;
 }
 
 export interface CalibrationCase {
@@ -231,6 +236,171 @@ export function projectCalibrationCase(
   };
 }
 
+// --- Re-projection at the public boundary -----------------------------------
+// projectCalibrationCase whitelists a LOCAL collection. By the time a case
+// reaches the intake it has been round-tripped through a public issue form, so it
+// is untrusted: a contributor can hand-edit the JSON or paste extra fields, and
+// the CI leak scan only catches structural patterns (email/IP/MAC/SID) — a bare
+// hostname or asset tag stuffed into an added field would survive. The whitelist
+// must therefore be re-applied where the data crosses into the public corpus.
+//
+// reprojectCalibrationCase rebuilds a clean case from ONLY the known-safe fields
+// below, dropping everything else and coercing every value to its expected type.
+// It deliberately mirrors projectCalibrationCase's OUTPUT shape — the explicit
+// field-by-field copy IS the whitelist — and a round-trip test pins the two
+// together so the shapes cannot silently drift apart.
+
+const COMPONENT_CLASSES = new Set<string>([
+  "cache",
+  "memory",
+  "pcie",
+  "processor",
+  "firmware",
+  "platform",
+  "mixed",
+  "unknown",
+]);
+
+function coStr(v: unknown): string | null {
+  return typeof v === "string" ? v : null;
+}
+function coNum(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+function coBool(v: unknown): boolean | null {
+  return typeof v === "boolean" ? v : null;
+}
+function coStrArr(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+function coObj(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** Whitelist the severity tally to its five known numeric fields. */
+function coSeverity(v: unknown): CrashEvidence["whea"]["severity_summary"] | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  return {
+    corrected: coNum(o.corrected) ?? 0,
+    fatal: coNum(o.fatal) ?? 0,
+    recoverable: coNum(o.recoverable) ?? 0,
+    info: coNum(o.info) ?? 0,
+    other: coNum(o.other) ?? 0,
+  };
+}
+
+/**
+ * Keep only known component-class keys with finite numeric counts. Mirrors
+ * projectCalibrationCase, which copies the distribution verbatim: an absent/null
+ * source stays null, but an OBJECT (even one left empty after whitelisting) stays
+ * an object — a healthy machine with no classifiable WHEA projects `{}`, and
+ * collapsing that to null would break the re-projection no-op invariant.
+ */
+function coComponentDistribution(v: unknown): Record<string, number> | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (COMPONENT_CLASSES.has(k) && typeof val === "number" && Number.isFinite(val)) {
+      out[k] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Re-apply the projection whitelist to an UNTRUSTED, already-projected case
+ * (e.g. the JSON a contributor pasted into the issue form). Returns a clean case
+ * with resolution/consent reset — those are supplied separately by the form.
+ * Pure: no I/O. Used by the intake before a submission is committed.
+ */
+export function reprojectCalibrationCase(input: unknown): CalibrationCase {
+  const root = coObj(input);
+  const env = coObj(root.env);
+  const sig = coObj(root.signals);
+  const whea = coObj(sig.whea);
+  const bugchecks = coObj(sig.bugchecks);
+  const timeline = coObj(sig.timeline);
+  const derived = coObj(sig.derived);
+
+  const cc = coStr(whea.component_classification);
+  const sh = coStr(sig.storage_health);
+
+  return {
+    schema_version: coNum(root.schema_version) ?? 0,
+    tool_version: coStr(root.tool_version) ?? "",
+    collected_at: (coStr(root.collected_at) ?? "").slice(0, 10),
+    env: {
+      cpu_vendor: cpuVendor(coStr(env.cpu_model)),
+      cpu_model: coStr(env.cpu_model),
+      cpu_cores: coNum(env.cpu_cores),
+      cpu_threads: coNum(env.cpu_threads),
+      board: coStr(env.board),
+      bios_version: coStr(env.bios_version),
+      bios_date: coStr(env.bios_date),
+      ram_total_gb: coNum(env.ram_total_gb),
+      ram_modules: (Array.isArray(env.ram_modules) ? env.ram_modules : []).map((m) => {
+        const mo = coObj(m);
+        return {
+          manufacturer: coStr(mo.manufacturer),
+          part: coStr(mo.part),
+          gb: coNum(mo.gb),
+          speed: coNum(mo.speed),
+          ecc: coBool(mo.ecc),
+        };
+      }),
+      os_caption: coStr(env.os_caption),
+      os_display_version: coStr(env.os_display_version),
+      os_build: coStr(env.os_build),
+      microcode_current: coStr(env.microcode_current),
+      microcode_bios: coStr(env.microcode_bios),
+      hypervisor_present: coBool(env.hypervisor_present),
+    },
+    signals: {
+      window_days: coNum(sig.window_days) ?? 30,
+      bugchecks: {
+        total: coNum(bugchecks.total) ?? 0,
+        by_code: (Array.isArray(bugchecks.by_code) ? bugchecks.by_code : [])
+          .map((c) => {
+            const co = coObj(c);
+            return { code: coStr(co.code) ?? "", count: coNum(co.count) ?? 0 };
+          })
+          .filter((c) => c.code !== ""),
+      },
+      whea: {
+        total: coNum(whea.total) ?? 0,
+        severity_summary: coSeverity(whea.severity_summary),
+        component_classification: cc && COMPONENT_CLASSES.has(cc) ? cc : "unknown",
+        component_distribution: coComponentDistribution(whea.component_distribution),
+        classified_records: coNum(whea.classified_records),
+        bsod_time_correlation: coStr(whea.bsod_time_correlation) ?? "none",
+      },
+      timeline: {
+        crashes: coNum(timeline.crashes) ?? 0,
+        dirty_shutdowns: coNum(timeline.dirty_shutdowns) ?? 0,
+        boot_loop_detected: coBool(timeline.boot_loop_detected) ?? false,
+      },
+      memory_diagnostic: coStr(sig.memory_diagnostic) ?? "unknown",
+      storage_health: sh === "ok" || sh === "concern" ? sh : "unknown",
+      suspect_drivers: (Array.isArray(sig.suspect_drivers) ? sig.suspect_drivers : [])
+        .map((x) => {
+          const xo = coObj(x);
+          return { name: coStr(xo.name) ?? "", sources: coStrArr(xo.sources) };
+        })
+        .filter((x) => x.name !== ""),
+      derived: {
+        leaning: coStr(derived.leaning) ?? "inconclusive",
+        hardware_indicator: coStr(derived.hardware_indicator) ?? "low",
+        driver_indicator: coStr(derived.driver_indicator) ?? "low",
+        confidence: coStr(derived.confidence) ?? "low",
+        evidence_basis: coStrArr(derived.evidence_basis),
+      },
+    },
+    resolution: null,
+    consent: false,
+  };
+}
+
 export interface CalibrationValidation {
   ok: boolean;
   errors: string[];
@@ -276,6 +446,14 @@ export function validateCalibrationCase(obj: unknown): CalibrationValidation {
     }
     if (!SELF_CONFIDENCES.includes(r.self_confidence as SelfConfidence)) {
       errors.push(`resolution.self_confidence must be one of: ${SELF_CONFIDENCES.join(", ")}`);
+    }
+    // action_taken is optional and not stored by the intake; if a curated entry
+    // sets it, bound the free text so it cannot carry an unbounded prose blob.
+    if (
+      r.action_taken !== undefined &&
+      (typeof r.action_taken !== "string" || r.action_taken.length > 280)
+    ) {
+      errors.push("resolution.action_taken, if present, must be a string of <= 280 chars");
     }
   }
   if (c.consent !== true) {

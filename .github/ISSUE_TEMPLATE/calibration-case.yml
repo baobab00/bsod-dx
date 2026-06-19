@@ -1,5 +1,5 @@
 name: Calibration case (optional contribution)
-description: Share a PII-safe signal vector + the confirmed root cause to help calibrate bsod-dx
+description: Share a distilled signal vector (a whitelist projection — review it yourself) + the confirmed root cause to help calibrate bsod-dx
 title: "[calibration] "
 labels: [calibration-case]
 body:
@@ -9,16 +9,18 @@ body:
         Thanks for helping calibrate bsod-dx. This is **optional**.
 
         bsod-dx never sends anything anywhere — it has no network access. This form is
-        how you can *choose* to contribute the distilled, **PII-safe** signal vector the
-        threshold calibration needs, together with what actually fixed your machine.
+        how you can *choose* to contribute the distilled signal vector the threshold
+        calibration needs (a **whitelist projection** — a bounded PII check, not a
+        guarantee, so review it yourself), together with what actually fixed your machine.
 
         **How to generate the JSON below**
 
         Run `build_support_bundle` with `purpose: "calibration"` (e.g. via the
         `/bsod-triage` flow or by asking the assistant). It returns a small
-        `calibration-case.json` — a *whitelist projection*: only non-identifying
-        hardware facts and the signal vector. It contains **no** raw logs, PC name,
-        account, paths, or serials. **Read it yourself before pasting.**
+        `calibration-case.json` — a *whitelist projection*: only hardware facts and
+        the signal vector. Raw logs, PC name, account, paths, and serials are absent by
+        construction, but a few whitelisted fields are free text — **read it yourself
+        before pasting.**
 
         The most valuable part is the **confirmed root cause**: a guess is low-value; a
         "errors stopped after I changed X and stayed gone for N days" is gold.

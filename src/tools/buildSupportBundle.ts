@@ -28,10 +28,13 @@ export interface BuildBundleArgs {
 const HOW_TO_CONTRIBUTE = [
   "bsod-dx — calibration case (OPTIONAL contribution)",
   "",
-  "This file is a WHITELIST PROJECTION: only non-identifying hardware facts and",
-  "the deterministic signal vector were copied out. It contains NO raw logs, NO",
-  "PC name / account / paths, NO serials, and was NOT sent anywhere — bsod-dx",
-  "never makes network calls. Sharing is entirely up to you.",
+  "This file is a WHITELIST PROJECTION: only the hardware facts and the",
+  "deterministic signal vector named in calibration.ts were copied out, so raw",
+  "logs, PC name, account, paths, and serials are structurally absent. A few of",
+  "the whitelisted fields are free text (driver leaf names, evidence notes), so a",
+  "bounded self-check is run over the result — but that check is not a proof of",
+  "zero residual identifiers; review the JSON yourself. Nothing was sent anywhere",
+  "— bsod-dx never makes network calls. Sharing is entirely up to you.",
   "",
   "If you want to help calibrate bsod-dx's thresholds:",
   "  1. Open the project's GitHub issues -> 'Calibration case' template.",
@@ -88,11 +91,12 @@ async function buildCalibrationCase(
   const leak_check = verifyNoLeak(projection, ctx);
   const needs_review = !leak_check.ok;
   const baseWarning =
-    "PII-safe by whitelist projection (only the fields named in calibration.ts " +
-    "were copied; raw logs/identifiers are structurally absent). Nothing was sent " +
-    "anywhere — bsod-dx makes no network calls. Review the JSON yourself and " +
-    "contribute it ONLY if you consent to it being public. The resolution (what " +
-    "actually fixed it) is supplied via the issue form, not by this tool.";
+    "Whitelist projection: only the fields named in calibration.ts were copied, so " +
+    "raw logs and direct identifiers are structurally absent. The self-check below " +
+    "is a BOUNDED scan, not a guarantee — a few whitelisted fields are free text, " +
+    "so review the JSON yourself and contribute it ONLY if you consent to it being " +
+    "public. Nothing was sent anywhere — bsod-dx makes no network calls. The " +
+    "resolution (what actually fixed it) is supplied via the issue form, not by this tool.";
   const reviewPrefix = needs_review
     ? `SELF-CHECK FLAGGED possible residual identifiers (${leak_check.leaks.join("; ")}); DO NOT SHARE until reviewed. `
     : "";
