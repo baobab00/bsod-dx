@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { validateCalibrationCase } from "../dist/lib/calibration.js";
+import { validateCalibrationCase, reprojectCalibrationCase } from "../dist/lib/calibration.js";
 import { verifyNoLeak } from "../dist/lib/redact.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +23,8 @@ const FIELD = {
   confirmation: "How was it confirmed?",
   window: "Observation window (days)",
   selfConfidence: "Your confidence in this label",
+  // `action` is parsed for completeness but intentionally NOT stored (see
+  // buildCaseFromForm): free text is the easiest PII-leak vector into the corpus.
   action: "What did you change?",
   consent: "Consent",
 };
@@ -74,17 +76,27 @@ function checkboxChecked(raw) {
  * JSON. Does NOT validate enums/consent — validateCalibrationCase does that.
  */
 export function buildCaseFromForm(fields) {
-  const projection = extractJson(fields[FIELD.signals]);
+  // Re-apply the whitelist at the PUBLIC boundary. The pasted JSON is untrusted
+  // (a contributor can hand-edit it or add fields, and the stateless CI leak scan
+  // only catches structural patterns — a bare hostname/asset tag in an added
+  // field would slip through), so rebuild the projection from ONLY the known-safe
+  // fields and graft the form-supplied resolution onto that clean base.
+  const projection = reprojectCalibrationCase(extractJson(fields[FIELD.signals]));
   const windowRaw = (fields[FIELD.window] ?? "").trim();
-  const windowNum = Number(windowRaw);
+  // Number("") === 0, so a blank REQUIRED field would silently pass as 0 (the
+  // form's required:true is bypassed on API-created / edited issues). Require an
+  // explicit non-negative integer; anything else -> NaN -> validation rejects it.
+  const windowNum = /^\d+$/.test(windowRaw) ? Number(windowRaw) : NaN;
   const merged = {
     ...projection,
     resolution: {
       root_cause: (fields[FIELD.rootCause] ?? "").trim(),
       confirmation: (fields[FIELD.confirmation] ?? "").trim(),
-      observation_window_days: Number.isFinite(windowNum) ? windowNum : NaN,
+      observation_window_days: windowNum,
       self_confidence: (fields[FIELD.selfConfidence] ?? "").trim(),
-      action_taken: (fields[FIELD.action] ?? "").trim(),
+      // action_taken (free text) is intentionally NOT stored: it is the easiest
+      // place for regex-missable PII (names, hostnames, asset tags) to enter the
+      // public corpus. It stays in the issue for human reviewers (linked from the PR).
     },
     consent: checkboxChecked(fields[FIELD.consent]),
   };

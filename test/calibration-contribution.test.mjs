@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   projectCalibrationCase,
+  reprojectCalibrationCase,
   validateCalibrationCase,
   CALIBRATION_SCHEMA_VERSION,
 } from "../dist/lib/calibration.js";
@@ -108,6 +109,62 @@ test("projection passes the leak self-check even knowing the PC name", () => {
   assert.equal(leak.ok, true, JSON.stringify(leak.leaks));
 });
 
+test("reproject: round-trips a fresh projection unchanged (no shape drift)", () => {
+  // The intake re-applies the whitelist to an already-projected case; re-projecting
+  // a clean projection must be a no-op, which also pins the two field lists together
+  // so projectCalibrationCase and reprojectCalibrationCase cannot silently diverge.
+  const proj = projectCalibrationCase(sampleEvidence(), "0.2.1");
+  assert.deepEqual(reprojectCalibrationCase(proj), proj);
+});
+
+test("reproject: round-trip holds for empty / null component_distribution (no {} -> null drift)", () => {
+  // A healthy machine with no classifiable WHEA projects component_distribution: {}
+  // and a missing one projects null; re-projection must preserve BOTH verbatim, or
+  // the documented no-op invariant is false for the common (healthy) shape.
+  const proj = projectCalibrationCase(sampleEvidence(), "0.2.1");
+  for (const dist of [{}, null]) {
+    const variant = {
+      ...proj,
+      signals: { ...proj.signals, whea: { ...proj.signals.whea, component_distribution: dist } },
+    };
+    assert.deepEqual(reprojectCalibrationCase(variant), variant);
+  }
+});
+
+test("reproject: drops hand-added fields the whitelist does not name", () => {
+  const proj = projectCalibrationCase(sampleEvidence(), "0.2.1");
+  // A contributor edits the pasted JSON: an extra top-level field, an extra env
+  // field carrying a bare hostname, and a junk component key. None are structural
+  // PII (no email/IP/MAC/SID), so the stateless leak scan would not catch them.
+  const tampered = {
+    ...proj,
+    note: "machine HQ-DT-HNPARK owned by Jane",
+    env: { ...proj.env, internal_hostname: "DESKTOP-PII1234" },
+    signals: {
+      ...proj.signals,
+      whea: { ...proj.signals.whea, component_distribution: { cache: 333, DESKTOP_PII: 9 } },
+    },
+  };
+  const clean = reprojectCalibrationCase(tampered);
+  const json = JSON.stringify(clean);
+  assert.ok(!json.includes("HQ-DT-HNPARK"), "extra top-level field survived");
+  assert.ok(!json.includes("DESKTOP-PII1234"), "extra env field survived");
+  assert.ok(!("note" in clean), "non-whitelisted key survived");
+  assert.ok(!("internal_hostname" in clean.env), "non-whitelisted env key survived");
+  assert.deepEqual(clean.signals.whea.component_distribution, { cache: 333 });
+  // Whitelisted signal values are preserved.
+  assert.equal(clean.signals.whea.total, 333);
+  assert.equal(clean.env.cpu_model, proj.env.cpu_model);
+});
+
+test("reproject: resets resolution/consent (those come from the form)", () => {
+  const proj = projectCalibrationCase(sampleEvidence(), "0.2.1");
+  const withRes = { ...proj, resolution: { root_cause: "memory_dimm" }, consent: true };
+  const clean = reprojectCalibrationCase(withRes);
+  assert.equal(clean.resolution, null);
+  assert.equal(clean.consent, false);
+});
+
 test("validate: accepts a fully-resolved case", () => {
   const proj = projectCalibrationCase(sampleEvidence(), "0.2.1");
   const merged = {
@@ -201,6 +258,8 @@ test("intake: merges resolution + consent from the form", () => {
   assert.equal(merged.resolution.root_cause, "cpu_cache");
   assert.equal(merged.resolution.observation_window_days, 21);
   assert.equal(merged.consent, true);
+  // action_taken (free text) is intentionally NOT stored (P1-2).
+  assert.equal(merged.resolution.action_taken, undefined);
 });
 
 test("intake: accepts a clean submission end-to-end", () => {
@@ -225,4 +284,38 @@ test("intake: rejects a submission with residual PII (email) in the JSON", () =>
   const r = intakeCheck(body);
   assert.equal(r.ok, false);
   assert.ok(r.errors.some((e) => /PII/i.test(e)), JSON.stringify(r.errors));
+});
+
+test("intake: re-projects the pasted JSON, dropping hand-added fields (P1-1)", () => {
+  // A bare hostname in an extra field is not structural PII, so the stateless leak
+  // scan would pass it — re-projection must drop it before the case is committed.
+  const proj = projObj();
+  proj.env.internal_hostname = "DESKTOP-PII1234";
+  proj.note = "owner Jane @ HQ-DT-HNPARK";
+  const body = sampleBody().replace(/```json[\s\S]*?```/, "```json\n" + JSON.stringify(proj, null, 2) + "\n```");
+  const r = intakeCheck(body);
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  const json = JSON.stringify(r.case);
+  assert.ok(!json.includes("DESKTOP-PII1234"), "hand-added env field survived intake");
+  assert.ok(!json.includes("HQ-DT-HNPARK"), "hand-added top-level field survived intake");
+});
+
+test("intake: does not store the free-text action_taken (P1-2)", () => {
+  const body = sampleBody().replace(
+    "### What did you change?\n\n_No response_",
+    "### What did you change?\n\nreplaced DIMM; ask Jane at DESKTOP-PII",
+  );
+  const r = intakeCheck(body);
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  assert.equal(r.case.resolution.action_taken, undefined);
+  assert.ok(!JSON.stringify(r.case).includes("DESKTOP-PII"), "action_taken leaked into the case");
+});
+
+test("intake: rejects a blank observation window (Number('') === 0 guard) (P1-4)", () => {
+  // A required field bypassed on an API-created / edited issue renders empty.
+  // Number("") === 0 would silently pass as 0; the /^\d+$/ guard must reject it.
+  const body = sampleBody().replace("\n21\n", "\n_No response_\n");
+  const r = intakeCheck(body);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => /observation_window_days/.test(e)), JSON.stringify(r.errors));
 });
