@@ -2,6 +2,17 @@
 
 Thanks for helping improve bsod-dx.
 
+## Two ways to contribute
+
+- **Code** — features and fixes via a pull request (everything below).
+- **Calibration cases (no code).** The deterministic thresholds are unvalidated heuristics
+  for lack of real labeled crashes. If bsod-dx diagnosed your machine and you later confirmed
+  the root cause, you can share a **PII-safe signal projection + the confirmed label** via the
+  [Calibration case issue form](.github/ISSUE_TEMPLATE/calibration-case.yml) — generate the
+  projection with `build_support_bundle` (`purpose: "calibration"`); nothing is sent
+  automatically, so review it first. The intake leak-scans + schema-validates it and opens a
+  PR for human review (no auto-merge). See [calibration/README.md](calibration/README.md).
+
 ## Prerequisites
 
 - Node.js >= 18 (CI uses 20)

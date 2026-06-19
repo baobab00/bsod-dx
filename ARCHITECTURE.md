@@ -95,6 +95,16 @@ WHEA severity 집계는 이벤트 Level이 아니라 권위 있는 CPER ErrorSev
 
 점수 임계값(지표 컷포인트, WHEA 볼륨/버스트, 상관 창, 지배 코드 비율 등)은 `signals.ts`의 **`DEFAULT_THRESHOLDS`로 중앙화**되어 있고 `computeSignals(raw, thresholds)`가 오버라이드를 받습니다. 라벨된 코퍼스(`test/corpus/cases.mjs`: 골든 픽스처 + 큐레이션 합성 케이스, 각 case의 기대 출력 포함), 회귀 테스트(`test/calibration.test.mjs` — 기본 임계값이 모든 케이스를 재현하는지 고정), 민감도 스윕(`npm run calibrate` — 각 임계값을 변화시키며 출력이 바뀌는 케이스 수 보고)으로 구성됩니다. **다만 코퍼스가 합성·소규모라 이는 "정확도"가 아니라 "설계 의도의 안정성"을 측정합니다** — 실제 임계값 보정에는 트리아지된 실 크래시 데이터가 필요합니다([calibration/README.md](calibration/README.md)).
 
+#### 보정 기여 파이프라인 (opt-in, no-network)
+
+실데이터를 위 보정 장치에 먹이는 **선택적·무네트워크** 입력 경로입니다. `src/lib/calibration.ts`가 핵심이며, 신규 시스템이 아니라 `DEFAULT_THRESHOLDS`/`test/corpus/`/`npm run calibrate`에 데이터를 공급할 뿐입니다.
+
+- **도구(`build_support_bundle` `purpose:"calibration"`)**: 전체 수집물을 redaction하는 대신, 알려진 안전 필드만 추리는 **화이트리스트 projection**(`projectCalibrationCase`)으로 작은 보정 케이스(JSON)를 만듭니다. 화이트리스트가 명명하지 않은 것(PC명·경로·시리얼·자유서식 산문)은 구조적으로 부재합니다. `verifyNoLeak`로 2차 자가검사하되 이는 *경계 검사*이지 무누출 보증이 아닙니다(일부 화이트리스트 필드는 자유서식). 플래그(`needs_review`) 시 파일을 쓰지 않습니다. 전송은 0 — 파일/인라인 JSON만.
+- **정답 라벨(이슈 폼)**: 병목은 데이터가 아니라 *확인된 라벨*입니다. 확인된 `root_cause`는 신호 projection과 분리해 **Calibration case** 이슈 폼(드롭다운 root_cause/confirmation + observation_window)으로 수집합니다. 자유서식 `action_taken`은 이슈에만 남고 커밋 레코드엔 저장하지 않습니다.
+- **수신 자동화(`calibration-intake.yml` + `scripts/calibration-intake.mjs`)**: 공개 경계에서 붙여넣은 JSON을 화이트리스트로 **재투영**(`reprojectCalibrationCase`)해 손으로 추가된 필드를 떨어내고, 무상태 누출 스캔 + 스키마 검증 후 `test/corpus/contributed/`에 케이스 + 붙여넣기용 초안 항목(`draftCorpusEntry`)을 기록하는 PR을 엽니다. 최소 권한(미신뢰 텍스트 처리 잡은 read-only) + 작성자 신뢰 게이트로 동작하며 **자동 머지 없음**. 코퍼스로의 승격은 사람이 `expect`를 검증해 `cases.mjs`에 옮기는 별도의 수동 단계입니다.
+
+라벨이 보정할 수 있는 범위에는 구조적 한계가 있습니다(11종 root_cause가 hardware/driver 2축 스코어러로만 매핑되고, projection이 raw 타임스탬프/by_day를 버려 상관·버스트 노브는 재현 불가) — [calibration/README.md](calibration/README.md)에 문서화되어 있습니다.
+
 ## CPER 디코딩
 
 WHEA-Logger 이벤트의 RawData에서 UEFI Common Platform Error Record를 직접 파싱합니다. 디코더는 `collect.ps1`과 `decode-whea.ps1`이 공유하는 단일 모듈 `ps/Cper.ps1`에 있으며(복붙 제거), GUID→부품 맵은 `whea-section-guids.json`에서 런타임에 만듭니다(리소스가 단일 진실 소스, 누락 시 내장 폴백).
@@ -121,6 +131,7 @@ minidump 헤더(`analyze_minidump`의 폴백)는 DUMP_HEADER64를 읽습니다. 
 - 읽기 전용, 무관리자: 관리자 권한이 필요한 수집기는 기본 비활성이며, 권한이 없으면 오류가 아니라 graceful skip으로 처리하고 `collection_meta`에 사유를 기록합니다. 핵심 CIM(ComputerSystem/OperatingSystem) 결과가 null이거나 System 이벤트 로그 읽기가 실패하면 `collection_meta.errors`와 `system_log_ok`로 드러내, 정상(증거 없음) 머신과 수집이 degrade된 상태를 구분할 수 있게 합니다.
 - 무네트워크: manifest에 네트워크 권한을 선언하지 않습니다. 디버거 호출도 오프라인(cache 전용 symbol path)으로만 수행합니다. 소스에 네트워크 import/`fetch`/`Invoke-WebRequest` 등이 없음을 `test/no-network.test.mjs`가 정적으로 단언하며, 데이터 경로 전체는 [DATA-FLOW.md](DATA-FLOW.md)에 추적되어 있습니다. PowerShell I/O 레이어는 청크 경계의 멀티바이트(한글)를 StringDecoder로 보존하고, 셸의 LanguageMode를 프로브해 Constrained Language Mode/AppLocker를 감지하며, 타임아웃 시 프로세스 트리를 종료합니다.
 - redaction: `build_support_bundle`은 기본적으로 텍스트 요약의 PII(PC명, 계정, 도메인, IP, email, MAC, 사용자 경로)를 마스킹하고 redaction 리포트를 함께 만듭니다. 머신 시리얼/UUID는 텍스트 요약에는 없지만 바이너리(`.nfo`/`.evtx`/`.dmp`)에는 들어 있고 이들은 마스킹할 수 없으므로, 번들의 누출 매니페스트가 파일별로 무엇이 노출되는지 SHA-256과 함께 명시합니다. staging 폴더는 성공·실패 모든 경로에서 `finally`로 정리합니다.
+- 화이트리스트 projection(보정 기여): `build_support_bundle` `purpose:"calibration"`은 redaction(블랙리스트)이 아니라 **화이트리스트 projection**입니다 — 명명된 안전 필드만 복사하므로 모르는 필드는 애초에 담기지 않습니다(블랙리스트는 빠뜨리면 새지만 화이트리스트는 그렇지 않음). 공개 경계(intake)에서 한 번 더 재투영해 손으로 추가된 필드를 제거하고, `verifyNoLeak`(경계 검사) + 사람 검토 PR이 백스톱입니다. 위 "보정 기여 파이프라인" 및 [DATA-FLOW.md](DATA-FLOW.md) 참고.
 - 보안 비활성화 금지: HVCI, VBS, Secure Boot 끄기, bcdedit 보안 변경, Driver Verifier, BIOS 플래시 등을 해결책으로 권고하지 않습니다. 불가피하게 언급할 때는 위험 경고와 함께 IT 경유로만 안내합니다.
 
 ## 알려진 제약
@@ -146,11 +157,13 @@ src/
   prompts/bsodTriage.ts   # 오케스트레이션 프롬프트
   resources/              # playbook(md), bugcheck-codes(json), whea-section-guids(json)
   ps/                     # PowerShell 수집기 + 공유 디코더(Cper.ps1)
-  lib/                    # powershell, platform, schema, signals, redact, lookup, util, paths, version
+  lib/                    # powershell, platform, schema, signals, redact, lookup, calibration, util, paths, version
 test/                     # 결정론 엔진 테스트(node) + golden CPER 픽스처(Cper.Tests.ps1, Pester)
+  corpus/                 # 보정 코퍼스(cases.mjs) + contributed/ 기여 인박스(승격 전 사람 검토)
 schemas/                  # 도구 입력 JSON Schema export (npm run schemas)
-scripts/                  # copy-assets, sync-version, export-schemas, make-icon
-.github/workflows/        # ci.yml (PR/push 게이트), release.yml (v* 태그 → Release)
+scripts/                  # copy-assets, sync-version, export-schemas, make-icon, calibrate, calibration-intake, run-tests
+.github/ISSUE_TEMPLATE/   # calibration-case.yml (보정 케이스 기여 폼) 등
+.github/workflows/        # ci.yml (PR/push 게이트), release.yml (v* 태그 → Release), calibration-intake.yml (이슈 → 기여 PR)
 .github/dependabot.yml    # 주간 npm/actions 업데이트 (semver-major 무시)
 .mcpbignore               # .mcpb 번들에서 src/test/dev 도구 제외
 ```

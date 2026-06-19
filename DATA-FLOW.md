@@ -26,10 +26,13 @@ LiveKernelReports, CodeIntegrity ┘  Node normalizes + computes
 - **Processing** happens in a PowerShell child process (JSON to stdout) and in the Node
   layer (normalization + `derived_signals`). No step opens a socket.
 - **The only sink is the host LLM over stdio.** The server has no other output channel.
-- **Nothing leaves the machine automatically.** The single artifact that *can* be shared
-  — the `build_support_bundle` .zip — is written locally, redacted, and accompanied by a
-  per-file SHA-256 + leak manifest; the **user** transmits it manually through a channel
-  they choose. The server never sends it anywhere.
+- **Nothing leaves the machine automatically.** Two artifacts *can* be shared — both
+  written locally, never sent by the server: (1) the `build_support_bundle` `.zip`
+  (redacted, with a per-file SHA-256 + leak manifest); (2) the `purpose:"calibration"`
+  case — a tiny **whitelist projection** (only named hardware facts + the deterministic
+  signal vector; identifiers are structurally absent rather than blacklist-redacted),
+  self-checked with `verifyNoLeak`. The **user** reviews and transmits either one manually
+  (the calibration case via the GitHub issue form; nothing is auto-sent).
 
 ## How "no network" is enforced (not just intended)
 
@@ -58,5 +61,9 @@ intentional.
 - For external sharing, `decode_whea` / `analyze_minidump` / `drill_down` accept `redact`,
   and `build_support_bundle` masks text PII + emits a leak manifest. Binary artifacts
   (`.evtx` / `.dmp` / `.nfo`) cannot be masked and are flagged as such.
+- The opt-in `purpose:"calibration"` mode shares **no raw artifacts** — only a whitelist
+  projection (privacy by inclusion, not redaction), re-projected again at the public intake
+  boundary so a hand-edited paste cannot smuggle extra fields in. See ARCHITECTURE.md
+  ("보정 기여 파이프라인").
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the component design and the safety/privacy model.

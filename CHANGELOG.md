@@ -6,22 +6,44 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-06-19
+
 ### Added
-- Calibration-contribution pipeline (opt-in, no-network). `build_support_bundle`
-  gains `purpose: "calibration"`: instead of a redacted `.zip`, it emits a tiny,
-  **PII-safe calibration case** — a *whitelist projection* (only the named hardware
-  facts + the deterministic signal vector; raw logs/PC name/paths/serials are
-  structurally absent, not blacklist-redacted), self-checked with `verifyNoLeak`.
-  Nothing is sent anywhere; the user reviews it and chooses whether to share. The
-  confirmed root-cause label (the scarce, valuable part) is collected separately via
-  a new **Calibration case** GitHub issue form, and a `calibration-intake` workflow
-  parses + leak-scans + schema-validates each submission and opens a PR into a
-  contributed-case inbox (`test/corpus/contributed/`) for human review — never
-  auto-merged, never promoted into the scored corpus automatically. New
-  `src/lib/calibration.ts` (`projectCalibrationCase` / `validateCalibrationCase`) with
-  unit tests covering the projection, the leak gate, and the issue-form parser.
+- **Opt-in calibration-contribution pipeline** (no-network). `build_support_bundle`
+  gains `purpose: "calibration"`: instead of a redacted `.zip` it emits a small
+  calibration case — a **whitelist projection** (only the named hardware facts + the
+  deterministic signal vector; raw logs / PC name / paths / serials are structurally
+  absent, not blacklist-redacted), self-checked with `verifyNoLeak` (a bounded check,
+  not an absolute "no PII" guarantee — a few whitelisted fields are free text). Nothing
+  is sent anywhere; the user reviews it and chooses whether to share. The confirmed
+  root-cause label (the scarce, valuable part) is collected separately via a new
+  **Calibration case** GitHub issue form. A `calibration-intake` workflow **re-projects**
+  the pasted JSON through the whitelist, leak-scans + schema-validates it, emits a
+  paste-ready draft corpus entry, and opens a PR into a contributed-case inbox
+  (`test/corpus/contributed/`) for human review — never auto-merged, never promoted into
+  the scored corpus automatically. New `src/lib/calibration.ts` (`projectCalibrationCase`
+  / `reprojectCalibrationCase` / `validateCalibrationCase` / `draftCorpusEntry` /
+  `caseValueTier`) with unit tests covering the projection, the leak gate, the re-projection
+  boundary, the issue-form parser, and the draft generator.
+
+### Changed
+- `calibration-intake` runs **least-privilege + author-trust**: top-level
+  `permissions: {}`; the job that processes the untrusted issue text has `contents: read`
+  only and hands the validated case to a write-scoped publish job via an artifact (it never
+  re-parses the body); a PR is auto-opened only for an OWNER/MEMBER/COLLABORATOR author
+  (an anonymous-but-valid submission gets a "a maintainer will review" comment instead). The
+  `GITHUB_OUTPUT` heredoc delimiter is randomized (output-injection hardening).
+- **Calibration honesty.** The tool output, issue form, and inbox README describe the
+  projection as a *bounded* whitelist check, not an absolute "PII-safe" guarantee; the
+  free-text `action_taken` is kept in the issue but NOT stored in the committed case (the
+  easiest regex-missable PII vector); a flagged (`needs_review`) projection is no longer
+  written to disk. `calibration/README.md` documents what a contributed label can and
+  cannot calibrate (11 root_causes map onto a hardware/driver scorer only; the lossy
+  projection drops the raw timestamps/by_day the correlation + burst knobs need).
 
 ### Fixed
+- Reject a non-finite **or blank** `observation_window_days` in calibration validation and
+  intake — `Number("") === 0` no longer slips a missing required field through as `0`.
 - Added two deterministic `derived_signals` notes so the host LLM cannot invent a verdict
   from raw adjacent fields: (1) **CPU microcode** — states the running-vs-BIOS-baseline
   relationship (`running >= baseline` means Windows already loaded it and no OS-level
@@ -193,7 +215,8 @@ Initial release.
 - `collect_crash_evidence` output is not redacted in-session (analysis needs it);
   use `build_support_bundle` for external handoff.
 
-[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/baobab00/bsod-dx/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/baobab00/bsod-dx/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/baobab00/bsod-dx/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/baobab00/bsod-dx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/baobab00/bsod-dx/releases/tag/v0.1.0
