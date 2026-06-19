@@ -136,6 +136,15 @@ test("validate: rejects bad enum / missing consent / missing resolution", () => 
   assert.equal(validateCalibrationCase({ ...proj, resolution: { ...base, root_cause: "nonsense" }, consent: true }).ok, false);
   assert.equal(validateCalibrationCase({ ...proj, resolution: base, consent: false }).ok, false);
   assert.equal(validateCalibrationCase({ ...proj, resolution: null, consent: true }).ok, false);
+  // NaN must be rejected (typeof NaN === "number" would otherwise slip through).
+  assert.equal(validateCalibrationCase({ ...proj, resolution: { ...base, observation_window_days: NaN }, consent: true }).ok, false);
+});
+
+test("intake: rejects a non-numeric observation window", () => {
+  const body = sampleBody().replace("\n21\n", "\nsoon\n");
+  const r = intakeCheck(body);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => /observation_window_days/.test(e)), JSON.stringify(r.errors));
 });
 
 // --- Issue-form intake ----------------------------------------------------
