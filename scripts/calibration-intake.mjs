@@ -7,9 +7,15 @@
 //
 // No network, no auto-merge: this only produces a file + a PR for human review.
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { validateCalibrationCase, reprojectCalibrationCase, draftCorpusEntry } from "../dist/lib/calibration.js";
+import {
+  validateCalibrationCase,
+  reprojectCalibrationCase,
+  draftCorpusEntry,
+  caseValueTier,
+} from "../dist/lib/calibration.js";
 import { verifyNoLeak } from "../dist/lib/redact.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -128,8 +134,11 @@ export function intakeCheck(body) {
 function setOutput(key, value) {
   const f = process.env.GITHUB_OUTPUT;
   if (!f) return;
-  // Multiline-safe heredoc form.
-  const delim = `__bsoddx_${key}__`;
+  // Multiline-safe heredoc form. The delimiter is randomized per call so a value
+  // can never embed it to terminate the heredoc early and inject extra outputs
+  // (GitHub's recommended pattern). Today every value here is bounded/validated,
+  // so this is latent-footgun hardening, not a live fix.
+  const delim = `ghadelim_${randomUUID()}`;
   appendFileSync(f, `${key}<<${delim}\n${value}\n${delim}\n`);
 }
 
@@ -164,6 +173,7 @@ function main() {
   setOutput("ok", "true");
   setOutput("path", rel);
   setOutput("draft_path", draftRel);
+  setOutput("tier", caseValueTier(result.case));
   setOutput(
     "summary",
     `root_cause=${result.case.resolution.root_cause}, confirmation=${result.case.resolution.confirmation}, window=${result.case.resolution.observation_window_days}d`,

@@ -2,6 +2,11 @@
 // network. This statically scans the SOURCE (not node_modules) for network primitives
 // — a regression here means a future change quietly added an egress path. Pairs with
 // DATA-FLOW.md, which documents why there is no sink other than the host over stdio.
+//
+// SCOPE: this covers the LOCAL MCP server runtime only — src/ (TS) + src/ps/ (.ps1) +
+// the manifest. It intentionally does NOT scan scripts/ or .github/workflows/: the
+// CI contribution pipeline runs on GitHub's infra (never the user's machine) and
+// legitimately uses git/gh. See DATA-FLOW.md ("Scope of the guarantee").
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";

@@ -30,6 +30,7 @@ jobs:
       reason: ${{ steps.intake.outputs.reason }}
       path: ${{ steps.intake.outputs.path }}
       draft_path: ${{ steps.intake.outputs.draft_path }}
+      tier: ${{ steps.intake.outputs.tier }}
       summary: ${{ steps.intake.outputs.summary }}
     steps:
       - uses: actions/checkout@v4
@@ -93,6 +94,7 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           CASE_PATH: ${{ needs.intake.outputs.path }}
           DRAFT_PATH: ${{ needs.intake.outputs.draft_path }}
+          TIER: ${{ needs.intake.outputs.tier }}
           SUMMARY: ${{ needs.intake.outputs.summary }}
         run: |
           set -euo pipefail
@@ -117,7 +119,7 @@ jobs:
             pr_url="$existing"
           else
             pr_url=$(gh pr create --base main --head "$branch" \
-              --title "Calibration case from #${ISSUE_NUMBER}" \
+              --title "Calibration case from #${ISSUE_NUMBER} [${TIER}]" \
               --body "Automated intake of #${ISSUE_NUMBER}. ${SUMMARY}. Passed the leak-scan + schema check (whitelist re-projection applied). A DRAFT \`cases.mjs\` entry is included (\`${DRAFT_PATH}\`, \`expect\` left as a TODO). **Human review required** before promotion into the scored corpus (test/corpus/cases.mjs)." \
               --label calibration-case)
           fi

@@ -525,6 +525,21 @@ export function draftCorpusEntry(c: CalibrationCase, issueNumber: number | strin
   ].join("\n");
 }
 
+/**
+ * Coarse value tier for maintainer triage (surfaced in the intake PR title):
+ * "gold" = the strongest label (errors stopped after the change AND stayed gone
+ * for >=2 weeks), "weak" = self-reported / unconfirmed, "confirmed" = in between.
+ * Purely advisory — it gates nothing; promotion is still a manual decision.
+ */
+export function caseValueTier(c: CalibrationCase): "gold" | "confirmed" | "weak" {
+  const r = c.resolution;
+  if (!r || r.confirmation === "unconfirmed") return "weak";
+  if (r.confirmation === "errors_stopped_after_change" && r.observation_window_days >= 14) {
+    return "gold";
+  }
+  return "confirmed";
+}
+
 export interface CalibrationValidation {
   ok: boolean;
   errors: string[];
