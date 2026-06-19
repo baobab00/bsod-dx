@@ -1,0 +1,94 @@
+name: Calibration case (optional contribution)
+description: Share a PII-safe signal vector + the confirmed root cause to help calibrate bsod-dx
+title: "[calibration] "
+labels: [calibration-case]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping calibrate bsod-dx. This is **optional**.
+
+        bsod-dx never sends anything anywhere — it has no network access. This form is
+        how you can *choose* to contribute the distilled, **PII-safe** signal vector the
+        threshold calibration needs, together with what actually fixed your machine.
+
+        **How to generate the JSON below**
+
+        Run `build_support_bundle` with `purpose: "calibration"` (e.g. via the
+        `/bsod-triage` flow or by asking the assistant). It returns a small
+        `calibration-case.json` — a *whitelist projection*: only non-identifying
+        hardware facts and the signal vector. It contains **no** raw logs, PC name,
+        account, paths, or serials. **Read it yourself before pasting.**
+
+        The most valuable part is the **confirmed root cause**: a guess is low-value; a
+        "errors stopped after I changed X and stayed gone for N days" is gold.
+  - type: textarea
+    id: signals_json
+    attributes:
+      label: Signals JSON
+      description: "Paste the calibration-case.json produced by build_support_bundle (purpose: calibration). No raw PII — review it first."
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: root_cause
+    attributes:
+      label: Confirmed root cause
+      description: What turned out to actually be wrong?
+      options:
+        - cpu
+        - cpu_cache
+        - memory_dimm
+        - gpu_driver
+        - other_driver
+        - firmware_microcode
+        - psu
+        - storage
+        - thermal
+        - software_os
+        - unresolved
+    validations:
+      required: true
+  - type: dropdown
+    id: confirmation
+    attributes:
+      label: How was it confirmed?
+      options:
+        - errors_stopped_after_change
+        - vendor_diagnostic
+        - swap_isolation
+        - unconfirmed
+    validations:
+      required: true
+  - type: input
+    id: observation_window_days
+    attributes:
+      label: Observation window (days)
+      description: "How many days has it been stable since the fix? (0 if unconfirmed)"
+      placeholder: "21"
+    validations:
+      required: true
+  - type: dropdown
+    id: self_confidence
+    attributes:
+      label: Your confidence in this label
+      options:
+        - high
+        - medium
+        - low
+    validations:
+      required: true
+  - type: textarea
+    id: action_taken
+    attributes:
+      label: What did you change?
+      description: "Short, no PII (e.g. 'replaced DIMM in slot A2', 'rolled back GPU driver', 'BIOS microcode update')."
+    validations:
+      required: false
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Consent
+      options:
+        - label: I reviewed the JSON, it contains no personal/identifying data, and I consent to it being published in this public repository.
+          required: true

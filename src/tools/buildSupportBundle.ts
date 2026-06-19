@@ -8,15 +8,40 @@ import { psScript } from "../lib/paths.js";
 import { platformGuard } from "../lib/platform.js";
 import { runPowerShellJson } from "../lib/powershell.js";
 import { collectEvidence } from "./collectCrashEvidence.js";
+import type { CrashEvidence } from "../lib/schema.js";
 import { contextFromEnv, redactObject, verifyNoLeak, type RedactionReport } from "../lib/redact.js";
+import { projectCalibrationCase } from "../lib/calibration.js";
+import { serverVersion } from "../lib/version.js";
 import { jsonError, jsonResult, toArray } from "../lib/util.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 export interface BuildBundleArgs {
+  purpose: "support" | "calibration";
   redact: boolean;
   include_memory_dump: boolean;
   dry_run: boolean;
 }
+
+// What the contributor is told to do with the emitted calibration case. Kept in
+// the result (and written next to the file) so the privacy contract and the
+// no-network rule travel WITH the data, not just in the docs.
+const HOW_TO_CONTRIBUTE = [
+  "bsod-dx — calibration case (OPTIONAL contribution)",
+  "",
+  "This file is a WHITELIST PROJECTION: only non-identifying hardware facts and",
+  "the deterministic signal vector were copied out. It contains NO raw logs, NO",
+  "PC name / account / paths, NO serials, and was NOT sent anywhere — bsod-dx",
+  "never makes network calls. Sharing is entirely up to you.",
+  "",
+  "If you want to help calibrate bsod-dx's thresholds:",
+  "  1. Open the project's GitHub issues -> 'Calibration case' template.",
+  "  2. Paste the JSON from calibration-case.json into the 'Signals JSON' field.",
+  "  3. Fill in what actually fixed the machine (root cause / how you confirmed it).",
+  "     The confirmed root cause is the valuable part — a guess is low-value; a",
+  "     'errors stopped after I changed X, and stayed gone for N days' is gold.",
+  "  4. Review the JSON yourself first and submit only if you consent to it being",
+  "     public. Do not add anything the projection did not include.",
+].join("\n");
 
 interface ManifestEntry {
   file: string;
@@ -48,6 +73,88 @@ const DRY_RUN_PLAN = [
   { artifact: "summary.json", leaks: ["text PII masked when redact=true (see redaction_report.json)"], included: "always" },
 ];
 
+/**
+ * Calibration mode: project the collection to a PII-safe case, self-check it
+ * with verifyNoLeak (whitelist is the primary guarantee; this is a second gate),
+ * return it inline, and — unless dry_run — also write it to a temp dir with the
+ * contribution instructions. Never zips, never touches the network.
+ */
+async function buildCalibrationCase(
+  evidence: CrashEvidence,
+  dryRun: boolean,
+): Promise<CallToolResult> {
+  const projection = projectCalibrationCase(evidence, serverVersion());
+  const ctx = contextFromEnv(evidence.system_env?.pc_name ?? null);
+  const leak_check = verifyNoLeak(projection, ctx);
+  const needs_review = !leak_check.ok;
+  const baseWarning =
+    "PII-safe by whitelist projection (only the fields named in calibration.ts " +
+    "were copied; raw logs/identifiers are structurally absent). Nothing was sent " +
+    "anywhere — bsod-dx makes no network calls. Review the JSON yourself and " +
+    "contribute it ONLY if you consent to it being public. The resolution (what " +
+    "actually fixed it) is supplied via the issue form, not by this tool.";
+  const reviewPrefix = needs_review
+    ? `SELF-CHECK FLAGGED possible residual identifiers (${leak_check.leaks.join("; ")}); DO NOT SHARE until reviewed. `
+    : "";
+
+  if (dryRun) {
+    return jsonResult({
+      ok: true,
+      purpose: "calibration",
+      dry_run: true,
+      needs_review,
+      leak_check,
+      calibration_case: projection,
+      how_to_contribute: HOW_TO_CONTRIBUTE,
+      warning:
+        reviewPrefix +
+        baseWarning +
+        " DRY RUN — nothing was written. Call again with dry_run=false to also save calibration-case.json to a temp folder.",
+    });
+  }
+
+  let outDir: string;
+  try {
+    outDir = await mkdtemp(join(tmpdir(), "bsod-dx-calibration-"));
+    await writeFile(
+      join(outDir, "calibration-case.json"),
+      JSON.stringify(projection, null, 2),
+      "utf8",
+    );
+    await writeFile(join(outDir, "HOW-TO-CONTRIBUTE.txt"), HOW_TO_CONTRIBUTE, "utf8");
+  } catch (err) {
+    // Writing failed, but the projection itself is safe to return inline.
+    return jsonResult({
+      ok: true,
+      purpose: "calibration",
+      dry_run: false,
+      written: false,
+      needs_review,
+      leak_check,
+      calibration_case: projection,
+      how_to_contribute: HOW_TO_CONTRIBUTE,
+      warning:
+        reviewPrefix +
+        baseWarning +
+        ` (Could not write a file: ${(err as Error).message}; use the inline calibration_case above.)`,
+    });
+  }
+
+  return jsonResult({
+    ok: true,
+    purpose: "calibration",
+    dry_run: false,
+    written: true,
+    out_dir: outDir,
+    files: ["calibration-case.json", "HOW-TO-CONTRIBUTE.txt"],
+    needs_review,
+    leak_check,
+    calibration_case: projection,
+    how_to_contribute: HOW_TO_CONTRIBUTE,
+    warning: reviewPrefix + baseWarning,
+  });
+}
+
 export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToolResult> {
   const unsupported = platformGuard();
   if (unsupported) return jsonError({ ok: false, code: "UNSUPPORTED_OS", ...unsupported });
@@ -60,6 +167,14 @@ export async function buildSupportBundle(args: BuildBundleArgs): Promise<CallToo
       code: outcome.code ?? "COLLECTOR_FAILED",
       error: outcome.error ?? "collection failed",
     });
+  }
+
+  // 1a) CALIBRATION MODE — emit a tiny, PII-safe signal projection instead of a
+  // zip. No raw artifacts, no network. The JSON is returned inline (the primary
+  // path: the user pastes it into the issue form) and, when dry_run=false, also
+  // written to a temp dir alongside HOW-TO-CONTRIBUTE.txt.
+  if (args.purpose === "calibration") {
+    return buildCalibrationCase(outcome.evidence, args.dry_run);
   }
 
   // 2) Compute the redaction up front (needed for both the dry-run plan and the

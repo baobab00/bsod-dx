@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Calibration-contribution pipeline (opt-in, no-network). `build_support_bundle`
+  gains `purpose: "calibration"`: instead of a redacted `.zip`, it emits a tiny,
+  **PII-safe calibration case** — a *whitelist projection* (only the named hardware
+  facts + the deterministic signal vector; raw logs/PC name/paths/serials are
+  structurally absent, not blacklist-redacted), self-checked with `verifyNoLeak`.
+  Nothing is sent anywhere; the user reviews it and chooses whether to share. The
+  confirmed root-cause label (the scarce, valuable part) is collected separately via
+  a new **Calibration case** GitHub issue form, and a `calibration-intake` workflow
+  parses + leak-scans + schema-validates each submission and opens a PR into a
+  contributed-case inbox (`test/corpus/contributed/`) for human review — never
+  auto-merged, never promoted into the scored corpus automatically. New
+  `src/lib/calibration.ts` (`projectCalibrationCase` / `validateCalibrationCase`) with
+  unit tests covering the projection, the leak gate, and the issue-form parser.
+
 ### Fixed
 - Added two deterministic `derived_signals` notes so the host LLM cannot invent a verdict
   from raw adjacent fields: (1) **CPU microcode** — states the running-vs-BIOS-baseline

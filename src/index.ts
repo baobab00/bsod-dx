@@ -95,7 +95,10 @@ server.registerTool(
       "to the user, then call again with dry_run=false to build the .zip. The built " +
       "bundle includes a per-file SHA-256 + leak manifest (bundle_manifest.json). " +
       "redact=true (default) masks PII in the text summary; binary artifacts cannot " +
-      "be masked. include_memory_dump=false by default (MEMORY.DMP is large/sensitive).",
+      "be masked. include_memory_dump=false by default (MEMORY.DMP is large/sensitive). " +
+      "Set purpose='calibration' to instead emit a tiny, PII-safe 'calibration case' " +
+      "(signals only, no .zip) the user may OPTIONALLY contribute to improve bsod-dx; " +
+      "show it and let the user decide — never share automatically (no network).",
     inputSchema: buildSupportBundleInput,
     annotations: {
       readOnlyHint: false, // writes a .zip + staging files

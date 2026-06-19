@@ -90,6 +90,18 @@ export const analyzeMinidumpInput = {
 };
 
 export const buildSupportBundleInput = {
+  purpose: z
+    .enum(["support", "calibration"])
+    .default("support")
+    .describe(
+      "What the output is for. 'support' (default): a redacted .zip of crash " +
+        "artifacts for IT/support. 'calibration': a tiny, PII-safe JSON 'calibration " +
+        "case' (a whitelist projection of signals only — no raw artifacts, no .zip) the " +
+        "user can OPTIONALLY contribute to improve bsod-dx's thresholds, by pasting it " +
+        "into the project's calibration-case GitHub issue form. In calibration mode " +
+        "redact and include_memory_dump are ignored — the output is a fixed whitelist " +
+        "of safe fields, not a redacted copy of everything.",
+    ),
   redact: z
     .boolean()
     .default(true)
