@@ -7,6 +7,11 @@ dist/
 # Test output
 testResults.xml
 
+# Local build / pack / smoke artifacts (produced by ci.yml / release.yml steps)
+bundle.zip
+bundle-smoke/
+*.sha256
+
 # Design spec / internal docs (not part of the distribution)
 docs/
 bsod-dx_PROJECT_SPEC.md
