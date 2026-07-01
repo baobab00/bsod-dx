@@ -49,12 +49,12 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.19.21",
-    "eslint": "^10.5.0",
-    "globals": "^17.6.0",
+    "@types/node": "^22.20.0",
+    "eslint": "^10.6.0",
+    "globals": "^17.7.0",
     "tsx": "^4.16.0",
     "typescript": "^5.5.0",
-    "typescript-eslint": "^8.61.1",
+    "typescript-eslint": "^8.62.1",
     "zod-to-json-schema": "3.25.2"
   }
 }
